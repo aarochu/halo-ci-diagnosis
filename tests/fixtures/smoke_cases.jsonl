@@ -1,0 +1,2 @@
+{"prompt": "pager.page_count(10, 3) returns 3 but should return 4 (partial last page is dropped).", "case_id": "toy-001", "repo": "example/toy-pager", "base_commit": "abc1234def", "env_ref": "toy-env-v1", "grader_ref": "toy-001-protected-tests"}
+{"prompt": "slugify('A  B') leaves a double dash; collapse repeated separators.", "case_id": "toy-002", "repo": "example/toy-slug", "base_commit": "0123456789abcdef", "env_ref": "toy-env-v1", "grader_ref": "toy-002-protected-tests"}

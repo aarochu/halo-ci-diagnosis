@@ -38,8 +38,14 @@ SPEC = ServerSpec(
 
 app = modal.App("repair-rollout-server")
 image = (
-    modal.Image.from_registry(VLLM_IMAGE)
+    # The vLLM image ships /usr/bin/python3 (3.12, with Modal's deps such as typing_extensions) but no bare `python`,
+    # which Modal needs to find. Point `python` at that interpreter. (add_python would add a separate interpreter that
+    # cannot see the image's packages: Modal's runtime then fails at startup.)
+    modal.Image.from_registry(VLLM_IMAGE, setup_dockerfile_commands=["RUN ln -sf /usr/bin/python3 /usr/bin/python"])
     .entrypoint([])  # the image's ENTRYPOINT is `vllm serve`; we start it ourselves
+    # Modal's runtime needs its client's dependencies (grpclib, ...) in the image's Python; the trainer image gets the
+    # same install in modal_eval.py. pip keeps vLLM's already-satisfying versions.
+    .run_commands("pip install 'modal==1.7.0'")
     .env({**server_env(SPEC), "HF_HOME": "/mnt/halo/hf"})
     .add_local_python_source("repair_training")
 )

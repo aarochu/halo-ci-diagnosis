@@ -234,6 +234,30 @@ def test_submission_reaches_grader_with_citations(bundle_dir):
     assert case_id == "a-reviewed" and submission.citations[0].asset_id in store.inspected
 
 
+@pytest.mark.parametrize("prefix", ["evidence/", "./evidence/", ""])
+def test_citing_the_workspace_path_counts_as_the_asset(bundle_dir, prefix):
+    # Eval run diag-eval-3: the policy cited "evidence/log-failed-<h>.txt" instead of "log:failed:<h>" every time.
+    case = _case(bundle_dir)
+    store = EvidenceStore(bundle_dir, case)
+    good = parse_submission(stub_agent(case, store))
+    asset = next(a for a in case.evidence if a.asset_id == good.citations[0].asset_id)
+    by_path = DiagnosisSubmission(good.root_cause, (Citation(prefix + asset.workspace_name, 1, 1),))
+    grader = StubDiagnosisGrader()
+    scored = submit_diagnosis(case, by_path, store.inspected, USAGE, grader, CFG)
+    assert scored.passed, scored.detail
+    (_, sent), = grader.calls
+    assert sent.citations[0].asset_id == asset.asset_id  # the grader sees the canonical id
+
+
+def test_unknown_path_is_still_not_evidence(bundle_dir):
+    case = _case(bundle_dir)
+    store = EvidenceStore(bundle_dir, case)
+    good = parse_submission(stub_agent(case, store))
+    bad = DiagnosisSubmission(good.root_cause, (Citation("evidence/recovery_diff-recovered-abc.txt", 1, 1),))
+    scored = submit_diagnosis(case, bad, store.inspected, USAGE, StubDiagnosisGrader(), CFG)
+    assert scored.passed is False and "not evidence" in scored.detail
+
+
 @pytest.mark.parametrize("mutate,expect", [
     (lambda s, c: DiagnosisSubmission("", s.citations), "empty root cause"),
     (lambda s, c: DiagnosisSubmission(s.root_cause, ()), "no citations"),

@@ -106,6 +106,20 @@ def parse_submission(reply: str) -> DiagnosisSubmission:
     return DiagnosisSubmission(root_cause, tuple(citations), tuple(missing))
 
 
+def canonical_citations(case: DiagnosisCase, submission: DiagnosisSubmission) -> DiagnosisSubmission:
+    """Map citations that name an evidence file by its workspace path (``evidence/<name>.txt`` or ``<name>.txt``) to
+    that file's asset id. Each workspace name is derived from exactly one asset id, so this never widens what may be
+    cited; anything else is left as written for ``citation_problem`` to judge."""
+    alias = {}
+    for a in case.evidence:
+        alias[a.workspace_name] = alias[f"evidence/{a.workspace_name}"] = a.asset_id
+    fixed = tuple(Citation(alias.get(c.asset_id.strip().removeprefix("./"), c.asset_id), c.first_line, c.last_line)
+                  for c in submission.citations)
+    if fixed == submission.citations:
+        return submission
+    return DiagnosisSubmission(submission.root_cause, fixed, submission.missing_information)
+
+
 def citation_problem(case: DiagnosisCase, submission: DiagnosisSubmission, inspected: Iterable[str]) -> str | None:
     """Why the submission is a policy failure before grading, or None if it may go to the grader."""
     if not submission.root_cause.strip():
@@ -136,6 +150,7 @@ def submit_diagnosis(case: DiagnosisCase, reply_or_submission: str | DiagnosisSu
             else parse_submission(reply_or_submission)
     except ValueError as exc:
         return _scored(False, usage, cfg, f"unparseable submission (grader not called): {exc}")
+    submission = canonical_citations(case, submission)
     problem = citation_problem(case, submission, inspected)
     if problem:
         return _scored(False, usage, cfg, f"{problem} (grader not called)")

@@ -107,7 +107,7 @@ def test_right_cause_with_weak_evidence_earns_partial_credit(bundle_dir):
         rewards.append((scored.passed, scored.reward.objective, scored.reward.efficiency_bonus))
     assert rewards[0][:2] == (True, 1.0) and rewards[0][2] > 0  # full pass, bonus on top
     assert rewards[1] == (False, 0.5, 0.0)  # right cause, weak evidence: partial, never a bonus
-    assert rewards[2] == rewards[3] == (False, 0.0, 0.0)  # wrong cause earns nothing, whatever the evidence
+    assert rewards[2] == rewards[3] == (False, 0.1, 0.0)  # wrong cause: only the answer credit, whatever the evidence
 
 
 def test_malformed_partial_credit_is_an_error_not_a_reward(bundle_dir):
@@ -128,3 +128,17 @@ def test_malformed_partial_credit_is_an_error_not_a_reward(bundle_dir):
         assert scored.status == "error", credit
     with pytest.raises(ValueError):
         JudgeGrader(bundle_dir, "k", partial_credit=1.0)
+    with pytest.raises(ValueError):
+        JudgeGrader(bundle_dir, "k", answer_credit=0.6)  # must not out-earn the right cause
+
+
+def test_broad_citations_and_unanswered_episodes_earn_nothing(bundle_dir):
+    from repair_training.reward import RewardConfig
+
+    case, sub = good_submission(bundle_dir)
+    v = grader(bundle_dir, FakeJudge(), max_cited_lines=0).grade_diagnosis(case.case_id, sub)
+    assert v.partial_credit == 0.0  # "cite the whole log" is not an answer worth crediting
+    store = EvidenceStore(bundle_dir, case)
+    looped = submit_diagnosis(case, "still searching...", store.inspected, USAGE,
+                              grader(bundle_dir, FakeJudge()), RewardConfig())
+    assert looped.reward.total == 0.0  # no final JSON (ran out of turns): below any answer

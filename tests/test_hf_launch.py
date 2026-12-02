@@ -256,8 +256,21 @@ def test_wait_for_server_polls_then_gives_up():
 
 def test_num_generations_reaches_the_config(tmp_path, diag):
     assert hf_launch.main(diag_argv(tmp_path, diag, "--num-generations", "8", "--max-turns", "12",
-                                    "--rollout-max-tokens", "2048")) == 0
+                                    "--rollout-max-tokens", "2048",
+                                    "--max-observation-chars", "6000")) == 0
     config = json.loads((tmp_path / "stage" / "runs" / "diag-v1" / "config.yaml").read_text())
     assert config["num_generations"] == 8 and config["max_turns"] == 12 and config["rollout_max_tokens"] == 2048
+    assert config["environment_kwargs"]["max_observation_chars"] == 6000 and config["logging_steps"] == 1
     with pytest.raises((SystemExit, ValueError)):
         hf_launch.main(diag_argv(tmp_path / "bad", diag, "--num-generations", "3"))  # 8 rows/step not divisible
+
+
+def test_optimizer_and_sampling_flags_reach_the_config(tmp_path, diag):
+    assert hf_launch.main(diag_argv(tmp_path, diag, "--num-generations", "8", "--grad-accum", "16",
+                                    "--learning-rate", "1e-6", "--beta", "0.04",
+                                    "--rollout-temperature", "1.0")) == 0
+    config = json.loads((tmp_path / "stage" / "runs" / "diag-v1" / "config.yaml").read_text())
+    assert config["gradient_accumulation_steps"] == 16 and config["learning_rate"] == 1e-6
+    assert config["beta"] == 0.04 and config["rollout_temperature"] == 1.0
+    with pytest.raises((SystemExit, ValueError)):
+        hf_launch.main(diag_argv(tmp_path / "neg", diag, "--beta", "-1"))

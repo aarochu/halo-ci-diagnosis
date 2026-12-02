@@ -107,12 +107,13 @@ def parse_submission(reply: str) -> DiagnosisSubmission:
 
 
 def canonical_citations(case: DiagnosisCase, submission: DiagnosisSubmission) -> DiagnosisSubmission:
-    """Map citations that name an evidence file by its workspace path (``evidence/<name>.txt`` or ``<name>.txt``) to
+    """Map citations that name an evidence file by its workspace path (``evidence/<name>.txt``, ``<name>.txt`` or the bare ``<name>``) to
     that file's asset id. Each workspace name is derived from exactly one asset id, so this never widens what may be
     cited; anything else is left as written for ``citation_problem`` to judge."""
     alias = {}
     for a in case.evidence:
         alias[a.workspace_name] = alias[f"evidence/{a.workspace_name}"] = a.asset_id
+        alias[a.workspace_name.removesuffix(".txt")] = a.asset_id  # diag-v5 smoke: cited "log-failed-<h>"
     fixed = tuple(Citation(alias.get(c.asset_id.strip().removeprefix("./"), c.asset_id), c.first_line, c.last_line)
                   for c in submission.citations)
     if fixed == submission.citations:

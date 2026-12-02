@@ -66,7 +66,12 @@ class RunConfig:
     resume: bool = False  # continue an existing run in its own output dir (resume_from_checkpoint: true)
     num_generations: int = 4
     rollout_max_tokens: int = 8192
+    # Cap on each tool result the model sees (Halo's environment default is 16384). The trainer backpropagates
+    # through whole episodes: run diag-v3 ran a 140 GB H200 out of memory at step 11 on long log-reading episodes.
+    max_observation_chars: int = 16384
     learning_rate: float = 5.0e-6
+    beta: float = 0.0  # KL penalty to the reference model (0 = none, no reference model held in memory)
+    rollout_temperature: float = 0.7
     publish_hub_model_id: str = ""  # empty = do not publish (opt-in)
     # reward settings; only read in cost_aware mode
     reward: RewardConfig = RewardConfig()
@@ -87,6 +92,8 @@ class RunConfig:
         if self.sandbox_backend in ("local", ""):
             raise ValueError("sandbox_backend 'local' does not confine agent-written code; use modal/bubblewrap/remote")
 
+        if self.beta < 0 or self.learning_rate <= 0 or not 0 < self.rollout_temperature <= 2:
+            raise ValueError("need beta >= 0, learning_rate > 0 and 0 < rollout_temperature <= 2")
         if (self.per_device_train_batch_size * self.gradient_accumulation_steps) % self.num_generations:
             raise ValueError("per_device_train_batch_size * gradient_accumulation_steps must divide by num_generations")
         if self.max_steps % self.effective_save_steps:
@@ -131,6 +138,7 @@ def build_halo_config(run: RunConfig) -> dict[str, Any]:
         "backend": run.backend,
         "sandbox_backend": run.sandbox_backend,
         "reward_mode": run.reward_mode,
+        "max_observation_chars": run.max_observation_chars,
     }
     if run.reward_mode == COST_AWARE:
         env_kwargs.update({f.name: getattr(run.reward, f.name) for f in fields(RewardConfig) if f.name != "mode"})
@@ -154,11 +162,11 @@ def build_halo_config(run: RunConfig) -> dict[str, Any]:
         "context_fields": context_fields,
         "rollout_server_url": run.rollout_server_url,
         "rollout_actor_budget": 16,
-        "rollout_temperature": 0.7,
+        "rollout_temperature": run.rollout_temperature,
         "rollout_max_tokens": run.rollout_max_tokens,
         "enable_prefetch": False,
         "num_generations": run.num_generations,
-        "beta": 0.0,
+        "beta": run.beta,
         "scale_rewards": "batch",
         "per_device_train_batch_size": run.per_device_train_batch_size,
         "gradient_accumulation_steps": run.gradient_accumulation_steps,
@@ -170,6 +178,7 @@ def build_halo_config(run: RunConfig) -> dict[str, Any]:
         "save_steps": run.effective_save_steps,
         "save_only_model": True,
         "report_to": "none",
+        "logging_steps": 1,  # reward/loss every step in the job log (the HF default of 500 logs nothing here)
         "gradient_checkpointing_kwargs": {"use_reentrant": False},
     }
     if run.resume:

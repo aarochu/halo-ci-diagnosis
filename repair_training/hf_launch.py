@@ -106,7 +106,11 @@ def build_stage(stage: Path, *, run_id: str, reward_mode: str, task: str, datase
                 heldout_manifest: str, no_heldout_check: bool, backend: str, packages: list[str],
                 sandbox_backend: str, base_model: str, trainer_gpus: int, max_steps: int, save_steps: int,
                 num_generations: int = RunConfig.num_generations, max_turns: int = RunConfig.max_turns,
-                rollout_max_tokens: int = RunConfig.rollout_max_tokens, resume: bool = False, publish_hub_model_id: str = "", manifest_extra: dict | None = None,
+                rollout_max_tokens: int = RunConfig.rollout_max_tokens,
+                max_observation_chars: int = RunConfig.max_observation_chars,
+                learning_rate: float = RunConfig.learning_rate, beta: float = RunConfig.beta,
+                rollout_temperature: float = RunConfig.rollout_temperature,
+                gradient_accumulation_steps: int = RunConfig.gradient_accumulation_steps, resume: bool = False, publish_hub_model_id: str = "", manifest_extra: dict | None = None,
                 allow_standin: bool = False) -> tuple[RunConfig, int, str]:
     """Stage, validate the staged copies, and write runs/<run-id>/{config, manifest}. Raises ValueError on any
     refusal. Returns (the run as the container sees it, case count, config file name). Shared with modal_eval."""
@@ -120,6 +124,8 @@ def build_stage(stage: Path, *, run_id: str, reward_mode: str, task: str, datase
         run_id=run_id, reward_mode=reward_mode, task=task, base_model=base_model, backend=backend,
         sandbox_backend=sandbox_backend, gpu=f"H200:{trainer_gpus}", max_steps=max_steps, save_steps=save_steps,
         num_generations=num_generations, max_turns=max_turns, rollout_max_tokens=rollout_max_tokens,
+        max_observation_chars=max_observation_chars, learning_rate=learning_rate, beta=beta,
+        rollout_temperature=rollout_temperature, gradient_accumulation_steps=gradient_accumulation_steps,
         no_heldout_check=no_heldout_check, resume=resume, publish_hub_model_id=publish_hub_model_id,
         reward=RewardConfig(mode=reward_mode),
     )
@@ -313,6 +319,14 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--max-turns", type=int, default=RunConfig.max_turns, help="assistant turns per episode")
     p.add_argument("--rollout-max-tokens", type=int, default=RunConfig.rollout_max_tokens,
                    help="tokens per generated turn; a runaway turn stalls the whole step until it ends")
+    p.add_argument("--max-observation-chars", type=int, default=RunConfig.max_observation_chars,
+                   help="cap on each tool result the model sees; bounds episode length and trainer memory")
+    p.add_argument("--learning-rate", type=float, default=RunConfig.learning_rate)
+    p.add_argument("--beta", type=float, default=RunConfig.beta,
+                   help="KL penalty to the base model (>0 keeps a reference model on the trainer GPU)")
+    p.add_argument("--rollout-temperature", type=float, default=RunConfig.rollout_temperature)
+    p.add_argument("--grad-accum", type=int, default=RunConfig.gradient_accumulation_steps,
+                   help="rows per step per GPU; prompts per step = rows / --num-generations")
     p.add_argument("--heldout-manifest", default="")
     p.add_argument("--no-heldout-check", action="store_true")
     p.add_argument("--resume", action="store_true")
@@ -345,7 +359,10 @@ def main(argv: list[str] | None = None) -> int:
             sandbox_backend=args.sandbox_backend, base_model=args.base_model,
             trainer_gpus=FLAVORS[args.trainer_flavor], max_steps=args.max_steps, save_steps=args.save_steps,
             num_generations=args.num_generations, max_turns=args.max_turns,
-            rollout_max_tokens=args.rollout_max_tokens, resume=args.resume, publish_hub_model_id=args.publish_hub_model_id,
+            rollout_max_tokens=args.rollout_max_tokens, max_observation_chars=args.max_observation_chars,
+            learning_rate=args.learning_rate, beta=args.beta, rollout_temperature=args.rollout_temperature,
+            gradient_accumulation_steps=args.grad_accum,
+            resume=args.resume, publish_hub_model_id=args.publish_hub_model_id,
             manifest_extra={"platform": "hf-jobs", "smoke": args.smoke,
                             "flavors": {"trainer": args.trainer_flavor, "server": args.server_flavor}},
             allow_standin=args.smoke)

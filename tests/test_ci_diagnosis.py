@@ -234,14 +234,14 @@ def test_submission_reaches_grader_with_citations(bundle_dir):
     assert case_id == "a-reviewed" and submission.citations[0].asset_id in store.inspected
 
 
-@pytest.mark.parametrize("prefix", ["evidence/", "./evidence/", ""])
-def test_citing_the_workspace_path_counts_as_the_asset(bundle_dir, prefix):
+@pytest.mark.parametrize("prefix,suffix", [("evidence/", ""), ("./evidence/", ""), ("", ""), ("", "stem")])
+def test_citing_the_workspace_path_counts_as_the_asset(bundle_dir, prefix, suffix):
     # Eval run diag-eval-3: the policy cited "evidence/log-failed-<h>.txt" instead of "log:failed:<h>" every time.
     case = _case(bundle_dir)
     store = EvidenceStore(bundle_dir, case)
     good = parse_submission(stub_agent(case, store))
     asset = next(a for a in case.evidence if a.asset_id == good.citations[0].asset_id)
-    by_path = DiagnosisSubmission(good.root_cause, (Citation(prefix + asset.workspace_name, 1, 1),))
+    by_path = DiagnosisSubmission(good.root_cause, (Citation(prefix + (asset.workspace_name.removesuffix(".txt") if suffix else asset.workspace_name), 1, 1),))
     grader = StubDiagnosisGrader()
     scored = submit_diagnosis(case, by_path, store.inspected, USAGE, grader, CFG)
     assert scored.passed, scored.detail

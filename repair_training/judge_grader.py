@@ -8,7 +8,9 @@ agent opened, with lines in range). The grader then:
 2. asks a judge model to compare the submission with the case's REVIEWED diagnosis (loaded here from the bundle's
    supervision; it never travels through training) and to check that the cited lines show the failure described.
    Pass (reward 1.0) = same root cause AND supporting evidence. Right root cause with weak evidence earns
-   ``partial_credit`` (default 0.5); anything else, 0.
+   ``partial_credit`` (default 0.5); any other answer that reached the grader (well-formed, citations valid and
+   opened) earns ``answer_credit`` (default 0.1), so answering always beats running out of turns (which scores 0);
+   too-broad citations earn 0.
 
 Anything that prevents a verdict (no API key, outage, unparseable judge reply after retries, unknown case) raises
 ``GraderError``: the episode is invalid, never a zero-reward example.
@@ -16,7 +18,7 @@ Anything that prevents a verdict (no API key, outage, unparseable judge reply af
     --backend repair_training.judge_grader:build   (trainer secrets: OPENROUTER_API_KEY, or OPENAI_API_KEY)
 
 Settings (environment): CI_DATASET_ROOT (default /inputs/ci-dataset, where the launchers stage the bundle),
-DIAGNOSIS_JUDGE_MODEL, DIAGNOSIS_MAX_CITED_LINES, DIAGNOSIS_PARTIAL_CREDIT.
+DIAGNOSIS_JUDGE_MODEL, DIAGNOSIS_MAX_CITED_LINES, DIAGNOSIS_PARTIAL_CREDIT, DIAGNOSIS_ANSWER_CREDIT.
 """
 
 from __future__ import annotations
@@ -40,6 +42,7 @@ DEFAULT_OPENAI_MODEL = "gpt-4.1-mini"
 DEFAULT_BUNDLE_ROOT = "/inputs/ci-dataset"
 MAX_CITED_LINES = 200
 PARTIAL_CREDIT = 0.5  # right root cause, evidence does not show it
+ANSWER_CREDIT = 0.1  # a valid, checked answer with the wrong cause: beats looping until the turn limit (0)
 MAX_EXCERPT_CHARS = 6_000  # per citation, sent to the judge
 MAX_EXCERPTS_CHARS = 24_000  # all citations together
 
@@ -79,15 +82,15 @@ def _first_json_object(text: str) -> dict:
 class JudgeGrader:
     def __init__(self, bundle_root: str | Path, api_key: str, *, model: str = DEFAULT_OPENROUTER_MODEL,
                  url: str = OPENROUTER_URL, max_cited_lines: int = MAX_CITED_LINES,
-                 partial_credit: float = PARTIAL_CREDIT, retries: int = 4,
+                 partial_credit: float = PARTIAL_CREDIT, answer_credit: float = ANSWER_CREDIT, retries: int = 4,
                  timeout: float = 90.0, post: Post = _post_json, sleep: Callable[[float], None] = time.sleep):
         if not api_key:
             raise GraderError("judge API key is empty: set OPENROUTER_API_KEY (or OPENAI_API_KEY)")
         self.bundle_root, self.model, self.url = Path(bundle_root), model, url
-        if not 0.0 <= partial_credit < 1.0:
-            raise ValueError(f"partial_credit must be in [0, 1), got {partial_credit}")
+        if not 0.0 <= answer_credit <= partial_credit < 1.0:
+            raise ValueError(f"need 0 <= answer_credit <= partial_credit < 1, got {answer_credit}, {partial_credit}")
         self.max_cited_lines, self.retries, self.timeout = max_cited_lines, retries, timeout
-        self.partial_credit = partial_credit
+        self.partial_credit, self.answer_credit = partial_credit, answer_credit
         self._headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
         self._post, self._sleep = post, sleep
         bundle = load_bundle(self.bundle_root)
@@ -107,7 +110,7 @@ class JudgeGrader:
         result = self._judge(self._references[case_id], submission, self._excerpts(case, submission))
         matches, supported = result["root_cause_matches"], result["evidence_supports"]
         detail = f"judge {self.model}: root_cause_matches={matches} evidence_supports={supported}: {result['reason']}"
-        credit = self.partial_credit if matches and not supported else 0.0
+        credit = self.partial_credit if matches and not supported else self.answer_credit
         return GraderVerdict(matches and supported, detail[:1000], partial_credit=credit)
 
     def _excerpts(self, case: DiagnosisCase, submission: DiagnosisSubmission) -> str:
@@ -161,10 +164,11 @@ def build() -> DiagnosisBackend:
     root = os.environ.get("CI_DATASET_ROOT") or DEFAULT_BUNDLE_ROOT
     max_lines = int(os.environ.get("DIAGNOSIS_MAX_CITED_LINES") or MAX_CITED_LINES)
     credit = float(os.environ.get("DIAGNOSIS_PARTIAL_CREDIT") or PARTIAL_CREDIT)
+    answer_credit = float(os.environ.get("DIAGNOSIS_ANSWER_CREDIT") or ANSWER_CREDIT)
     if os.environ.get("OPENROUTER_API_KEY"):
         key, url, model = os.environ["OPENROUTER_API_KEY"], OPENROUTER_URL, DEFAULT_OPENROUTER_MODEL
     else:
         key, url, model = os.environ.get("OPENAI_API_KEY", ""), OPENAI_URL, DEFAULT_OPENAI_MODEL
     model = os.environ.get("DIAGNOSIS_JUDGE_MODEL") or model
     return DiagnosisBackend(grader=JudgeGrader(root, key, model=model, url=url, max_cited_lines=max_lines,
-                                               partial_credit=credit))
+                                               partial_credit=credit, answer_credit=answer_credit))

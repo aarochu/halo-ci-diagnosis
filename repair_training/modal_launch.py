@@ -11,9 +11,12 @@ this file is imported, kept apart from the rollout execution backend (``--sandbo
     HALO_GRADER_SECRET=<name>      optional Modal Secret holding the grader's credentials (attached to the trainer)
     HALO_EXTRA_SOURCES=pkg1,pkg2   local python packages to ship (the teammate's backend module)
 
-Not covered by Halo's Modal cookbook, and so not implemented here: the vLLM rollout server that environmental GRPO
-needs (separate image, NCCL weight-sync group with the trainer). Point --rollout-server-url at one. See
-docs/TRAINING.md, "What remains".
+LIMITATION (why this launcher cannot complete an RL run by itself): environmental GRPO pushes weights to the vLLM
+rollout server over an NCCL group that the server joins by dialing the trainer over IPv4 (group port + NCCL bootstrap
+ports). The server must run Halo's halo:vllm-0.32.0-1.3.0 image, which is ABI-incompatible with the trainer image, so they
+cannot share one Modal container; and Modal's container-to-container network (i6pn) is IPv6, which Halo's weight sync
+refuses. Use repair_training/host_launch.py (one GPU host, two containers, host networking) for training. For HTTP-only
+use of a served model (eval-env, smoke checks) see repair_training/modal_rollout_server.py.
 """
 
 from __future__ import annotations
@@ -112,11 +115,15 @@ def main(
     no_heldout_check: bool = False,
     save_steps: int = RunConfig.save_steps,
     resume: bool = False,
+    task: str = "repair",
+    ci_dataset_root: str = "",
     dry_run: bool = False,
 ) -> None:
     if reward_mode not in MODES:
         raise SystemExit(f"--reward-mode must be one of {MODES}")
     run = RunConfig(
+        task=task,
+        ci_dataset_root=ci_dataset_root,
         run_id=run_id,
         reward_mode=reward_mode,
         base_model=base_model,

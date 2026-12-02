@@ -17,6 +17,9 @@ from typing import Any
 from .interfaces import CONTEXT_FIELDS, assert_disjoint, load_cases, load_id_manifest
 from .reward import COST_AWARE, MODES, REPAIR, RewardConfig
 
+TASK_REPAIR, TASK_DIAGNOSIS = "repair", "ci_diagnosis"
+TASKS = (TASK_REPAIR, TASK_DIAGNOSIS)
+
 # Pinned Halo release from the Modal cookbook (a0534019...). Pick by GPU architecture.
 HALO_IMAGES = {
     "B200": "public.ecr.aws/whitecircle/halo:blackwell-1.3.0",
@@ -67,8 +70,14 @@ class RunConfig:
     publish_hub_model_id: str = ""  # empty = do not publish (opt-in)
     # reward settings; only read in cost_aware mode
     reward: RewardConfig = RewardConfig()
+    task: str = TASK_REPAIR  # "repair" (issue -> patch) or "ci_diagnosis" (failed CI job -> cited root cause)
+    ci_dataset_root: str = ""  # ci_diagnosis only: the CI bundle directory, as seen by the trainer
 
     def __post_init__(self) -> None:
+        if self.task not in TASKS:
+            raise ValueError(f"task must be one of {TASKS}")
+        if self.task == TASK_DIAGNOSIS and not self.ci_dataset_root:
+            raise ValueError("task ci_diagnosis needs ci_dataset_root (the CI bundle directory)")
         if not _RUN_ID.match(self.run_id):
             raise ValueError(f"run_id {self.run_id!r} must match {_RUN_ID.pattern}")
         if self.reward_mode not in MODES:
@@ -125,17 +134,24 @@ def build_halo_config(run: RunConfig) -> dict[str, Any]:
     }
     if run.reward_mode == COST_AWARE:
         env_kwargs.update({f.name: getattr(run.reward, f.name) for f in fields(RewardConfig) if f.name != "mode"})
+    if run.task == TASK_DIAGNOSIS:
+        from .ci_dataset import DIAGNOSIS_CONTEXT_FIELDS
+
+        env_kwargs["dataset_root"] = run.ci_dataset_root
+        context_fields = list(DIAGNOSIS_CONTEXT_FIELDS)
+    else:
+        context_fields = list(CONTEXT_FIELDS)
     config: dict[str, Any] = {
         "model_name_or_path": run.base_model,
         "attn_implementation": "flash_attention_2",
-        "environment_type": "repair",  # registered by repair_training.halo_env
+        "environment_type": run.task,  # both registered by repair_training.halo_env
         "max_turns": run.max_turns,
         "rewards": [{"source": "environment"}],
         "environment_kwargs": env_kwargs,
         "dataset": [run.dataset_path],
         "test_size": 0.05,
         "prompt_field": "prompt",
-        "context_fields": list(CONTEXT_FIELDS),
+        "context_fields": context_fields,
         "rollout_server_url": run.rollout_server_url,
         "rollout_actor_budget": 16,
         "rollout_temperature": 0.7,
@@ -190,36 +206,67 @@ def _nonempty(path: Path) -> bool:
     return path.exists() and any(path.iterdir())
 
 
-def prepare_run(run: RunConfig, volume_root: str = "/mnt/halo") -> Path:
-    """Everything that can fail cheaply, before GPU time is spent: validate the dataset, refuse held-out overlap,
-    refuse to overwrite another run's files, write the per-run config and manifest. Returns the config path."""
+STANDIN_BACKEND_PREFIX = "repair_training.standin_grader:"
+
+
+def check_inputs(run: RunConfig, allow_standin: bool = False) -> tuple[list, str | None]:
+    """Validate the dataset (against the CI bundle for diagnosis) and the held-out split, reading ``run``'s paths.
+    Returns the cases and the held-out manifest's sha256 (None when the check was explicitly skipped). The stand-in
+    grader (passes any well-cited diagnosis) is refused unless ``allow_standin``: only plumbing evals may use it."""
     if not run.backend:
         raise ValueError("backend ('package.module:factory') is required for a real run")
-    cases = load_cases(run.dataset_path)
+    if run.backend.startswith(STANDIN_BACKEND_PREFIX) and not allow_standin:
+        raise ValueError("the stand-in grader does not judge diagnoses: never train on it (plumbing evals only)")
+    heldout_ids = load_id_manifest(run.heldout_manifest) if run.heldout_manifest else set()
+    if run.task == TASK_DIAGNOSIS:
+        from .ci_dataset import load_diagnosis_rows  # rows must match the bundle's eligible cases exactly
+
+        cases = load_diagnosis_rows(run.dataset_path, run.ci_dataset_root, heldout_ids)
+    else:
+        cases = load_cases(run.dataset_path)
     heldout_sha = None
     if run.heldout_manifest:
-        assert_disjoint(cases, load_id_manifest(run.heldout_manifest))
+        assert_disjoint(cases, heldout_ids)
         heldout_sha = _sha256(run.heldout_manifest)
     elif not run.no_heldout_check:
         raise ValueError("no heldout_manifest: pass one, or set no_heldout_check explicitly (and say so in the report)")
+    return cases, heldout_sha
 
-    out, run_dir = Path(run.output_dir), Path(volume_root) / "runs" / run.run_id
-    manifest_path = run_dir / "manifest.json"
-    manifest = run_manifest(run) | {
+
+def build_manifest(run: RunConfig, n_cases: int, heldout_sha: str | None, dataset_sha: str) -> dict[str, Any]:
+    return run_manifest(run) | {
         "dataset_path": run.dataset_path,
-        "dataset_sha256": _sha256(run.dataset_path),
-        "dataset_cases": len(cases),
+        "dataset_sha256": dataset_sha,
+        "dataset_cases": n_cases,
         "heldout_manifest_sha256": heldout_sha,
         "heldout_checked": heldout_sha is not None,
-        "plan": plan_run(len(cases), run),
+        "plan": plan_run(n_cases, run),
     }
+
+
+RESUME_KEYS = ("run_id", "reward_mode", "base_model", "dataset_sha256")
+
+
+def resume_mismatch(old: dict[str, Any], new: dict[str, Any]) -> str | None:
+    for key in RESUME_KEYS:
+        if old.get(key) != new.get(key):
+            return f"cannot resume: {key} differs from the original run ({old.get(key)!r})"
+    return None
+
+
+def prepare_run(run: RunConfig, volume_root: str = "/mnt/halo") -> Path:
+    """Everything that can fail cheaply, before GPU time is spent: validate the dataset, refuse held-out overlap,
+    refuse to overwrite another run's files, write the per-run config and manifest. Returns the config path."""
+    cases, heldout_sha = check_inputs(run)
+    out, run_dir = Path(run.output_dir), Path(volume_root) / "runs" / run.run_id
+    manifest_path = run_dir / "manifest.json"
+    manifest = build_manifest(run, len(cases), heldout_sha, _sha256(run.dataset_path))
     if run.resume:
         if not manifest_path.exists():
             raise ValueError(f"cannot resume {run.run_id}: no {manifest_path}")
-        old = json.loads(manifest_path.read_text(encoding="utf-8"))
-        for key in ("run_id", "reward_mode", "base_model", "dataset_sha256"):
-            if old.get(key) != manifest[key]:
-                raise ValueError(f"cannot resume: {key} differs from the original run ({old.get(key)!r})")
+        problem = resume_mismatch(json.loads(manifest_path.read_text(encoding="utf-8")), manifest)
+        if problem:
+            raise ValueError(problem)
         config_path = run_dir / "config.resume.yaml"
     else:
         if _nonempty(out) or _nonempty(run_dir):
@@ -246,8 +293,12 @@ def main() -> None:
     ):
         p.add_argument(f"--{name}", default=default)
     p.add_argument("--max-steps", type=int, default=RunConfig.max_steps)
+    p.add_argument("--task", default=TASK_REPAIR, choices=TASKS)
+    p.add_argument("--ci-dataset-root", default="")
     args = p.parse_args()
     run = RunConfig(
+        task=args.task,
+        ci_dataset_root=args.ci_dataset_root,
         run_id=args.run_id,
         reward_mode=args.reward_mode,
         base_model=args.base_model,

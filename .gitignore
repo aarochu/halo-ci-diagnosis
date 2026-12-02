@@ -1,3 +1,15 @@
 __pycache__/
 *.pyc
 .pytest_cache/
+# CI dataset handoff and generated exports stay out of Git
+ci_exports/
+ci-dataset-pipeline/
+ci-dataset-pipeline*.zip
+
+# Hugging Face Jobs stage directories (copies of data and code)
+hf_stage/
+
+# Local secrets (template: .env.example)
+.env
+.env.*
+!.env.example

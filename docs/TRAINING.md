@@ -118,22 +118,141 @@ step (`save_steps` is capped at `max_steps`; `max_steps` must be a multiple of i
 Hub publishing is off unless `--publish-hub-model-id` is given, and refuses a `--base-model` under the checkpoint root.
 Note Halo also carves `test_size: 0.05` of the *training file* into its own eval split; that is not your held-out set.
 
+## CI diagnosis task (pilot)
+
+This is a second task, alongside patch repair and separate from it. The case is one failed CI job. The agent inspects
+the evidence and submits a root cause with citations. The data is Allan's `ci-dataset-pipeline` bundle. The bundle and
+any exports stay out of Git.
+
+**Adapter.** `repair_training/ci_dataset.py` reads the local bundle. It re-checks the same things as `pipeline.validate`:
+
+- the contract, provenance and shard digests, and the dataset fingerprint;
+- required fields and unique incident and asset ids;
+- that every failed, healthy, uncertainty and supervision view joins to an incident;
+- that each `(incident_id, view)` key is unique.
+
+Every incident is either eligible or rejected with a reason. A case is eligible only if all of these hold:
+
+- it is `cause_reviewed`, with a non-null diagnosis that is usable and marked trusted;
+- there is a matching failed-view `reviewed_diagnosis` supervision row;
+- every asset on the allowlist resolves, is digest-checked and is observation-only, and the allowlist includes the failed
+  log;
+- it is not in an evaluation repository;
+- it is not held out. Held-out filtering is by incident, repository and dedup group, so all views of an incident and
+  its repository stay on one side.
+
+Cases with known context gaps stay eligible but are picked last. A pilot row is
+`{prompt, case_id, task: "ci_diagnosis", split_group, evidence_manifest}`. This is deliberately not the patch-repair
+`TrainingCase` schema.
+
+**Evidence boundary.** The allowlist is the failed view's `available_asset_ids` plus `past_evidence_asset_ids`.
+`EvidenceStore.read` denies any other id: the recovery diff, recovered logs and configs, assets that are visible but
+unlisted, and other incidents' assets. `materialize(dest)` writes only allowlisted files, decoded, to
+`dest/evidence/<asset-id>.txt`. That is what a provisioner should put in the agent's workspace.
+
+The following are read only to decide eligibility and never reach the prompt, the row or the workspace: diagnoses,
+supervision, heuristic signals, upstream categories and provenance. The prompt also tells the model to treat archive
+text as data.
+
+**Submission and scoring.** `repair_training/diagnosis.py` handles the submission. The agent's final reply carries:
+
+```json
+{"root_cause": "...", "citations": [{"asset_id": "log:failed:...", "lines": [first, last]}], "missing_information": ["..."]}
+```
+
+`submit_diagnosis` treats these as policy failures: reward 0, the grader is not called, and the example stays valid.
+
+- an unparseable reply;
+- an empty root cause;
+- no citations;
+- citing an asset that is not allowlisted;
+- citing an asset the agent never opened. Opening is `EvidenceStore.inspected`, or in a sandbox
+  `inspected_from_commands` (the file name appears in an executed command);
+- a line range that falls outside the file.
+
+Grader exceptions and malformed verdicts become `status="error"`, which marks the episode invalid. It uses the same
+`ScoredEpisode`, `RewardConfig` and both reward modes as patch repair.
+
+**What the diagnosis grader must provide.** This is the sandbox/grader owner's part, and it is still missing:
+
+```python
+class DiagnosisGrader:
+    def grade_diagnosis(self, case_id: str, submission: DiagnosisSubmission) -> GraderVerdict:
+        # case_id == incident_id. Load the reviewed target yourself from supervision.jsonl (view "failed",
+        # target_type "reviewed_diagnosis"); training never sends it.
+        # submission.root_cause: str; submission.citations: tuple[Citation(asset_id, first_line, last_line)], already
+        # checked to be allowlisted, inspected and in range; submission.missing_information: tuple[str].
+        # Return GraderVerdict(passed: bool, detail: str): does the root cause match the reviewed cause, and do the
+        # cited lines support it? Raise (GraderError or anything) when no verdict is possible: never return False
+        # for an outage.
+```
+
+Decide and document the matching rule: an LLM judge with a rubric, or reviewed keywords and cited spans. Also decide
+whether `missing_information` is scored. The pass bar is the grader's to set; training only needs the bool.
+
+**Local status.** `tests/test_ci_diagnosis.py` uses a stub grader and a stub agent, and lives in the tests only.
+
+- It runs on a generated synthetic bundle always.
+- With `CI_DATASET_DIR=<bundle>` it also runs on the real handoff.
+
+**Halo environment.** `DiagnosisEnvironment` (registered as `ci_diagnosis` in `halo_env.py`) does the episode:
+
+- Provisioning writes only the case's allowlisted evidence into `evidence/` in the sandbox. Supervisor-only assets
+  (recovery diff, reviewed cause) are never written.
+- An asset counts as inspected only if its file name appears in a tool call that was executed (has a tool reply).
+- The final reply is parsed for the last JSON object (`root_cause`, `citations`, `missing_information`); citations must
+  name allowlisted, inspected assets with in-range lines before the grader sees them.
+- No final reply scores 0; a grader exception marks the episode invalid; a case not in the eligible set is invalid.
+
+Tested with the stub Halo and stub grader, including the real pilot case: its workspace held only the job config and
+failed log, and the citation `log:failed:637a43a0b977` lines 933-935 reached the grader.
+
+Not done yet: no rollout with real Halo, and no real diagnosis grader has run.
+
+**Patch repair from this archive.** It is not replayable as it stands. Each incident has failed and recovered trigger
+SHAs, logs, job configs and a historical recovery diff. It has no execution environment: no container image, no pinned
+toolchain or dependencies. Its causes were not replayed locally (`local_causal_replay: not_run`). Five of the reviewed
+incidents have unresolved PR-merge execution revisions.
+
+A recovery diff shows what fixed the job once. It does not show that a new patch can be graded. Each case would need
+these before it can be used:
+
+- a runnable environment pinned to the failed revision;
+- the exact build or test command;
+- an executed check that the failed revision fails and the failed revision plus the recovery diff passes in that
+  environment;
+- the test or command selection the grader runs, kept out of the workspace;
+- a license and secret review.
+
 ## What remains before the first real run
 
-1. **Rollout server on Modal (gap).** Environmental GRPO needs a separate vLLM server (`halo:vllm-0.32.0` image,
-   compose flags in `docker-compose.vllm.yml`) on GPUs disjoint from the trainer's, in an NCCL weight-sync group with the
-   trainer (host networking, group port 51216). The Modal cookbook does not cover this and nothing here starts it. Decide
-   the topology (e.g. both containers inside one Modal cluster, or a server elsewhere) and test it.
-2. **Real backend** from the teammate (dataset, provisioner, grader, sandbox) as described above.
-3. **First contact with real Halo** (nothing in `halo_env.py` has executed yet): import it in the Halo image, then
-   `halo run eval-env --training_config <config> --dataset <rows>` against the served model on 1-2 real cases. Check:
+1. **Smoke-run on Hugging Face Jobs.** Topology decision: environmental GRPO needs a separate vLLM server
+   (`halo:vllm-0.32.0-1.3.0`, the same Halo release as the `1.3.0` trainer images; the trainer refuses another
+   release's server) on GPUs disjoint from the trainer's, in an NCCL weight-sync group (IPv4 only, trainer binds group
+   port 51216, server needs `VLLM_SERVER_DEV_MODE=1`, so a private network only). The images cannot share a container
+   and Modal containers cannot form that group. `hf_launch.py` follows Halo's documented HF Jobs recipe (two jobs, one
+   network group); `host_launch.py` is the same pair on one Docker host. Halo's recipe is for online GRPO; ours is
+   environmental GRPO, whose weight sync also crosses the two jobs: the trainer advertises its IPv4 route to the server
+   by default (`VLLM_GROUP_HOST` overrides it). Unverified until a 2-step run. Also check that HF network groups allow
+   port 51216 between jobs and that `NCCL_SOCKET_IFNAME=^docker,veth` leaves the job's real interface usable.
+   `rollout_server.py` holds the flags and the live preflight check; `modal_rollout_server.py` is an HTTP-only Modal
+   server for eval-env. None of this has run against HF Jobs, Docker, vLLM or NCCL yet.
+2. **Real backend** from the teammate (dataset, provisioner, grader, sandbox) as described above. For CI diagnosis, a
+   `grade_diagnosis` grader and Allan's held-out manifest.
+3. **First contact with real Halo** (nothing in `halo_env.py` has executed yet): `modal_eval.py` does this on Modal
+   (README "Run-through on Modal today"): Halo's `eval_env` under our training config, against the served base model,
+   with Modal sandboxes and the stand-in grader. Unverified: that the Halo trainer image runs as a Modal CPU function,
+   that a Modal sandbox can be created from inside a Modal function with the container's own credentials, and that
+   vLLM enforces `VLLM_API_KEY` from its environment (the eval refuses an open server either way). Check:
    the env builds from `environment_kwargs`; `token_ids`/`prompt_token_ids` are populated (else the cost bonus is always
    withheld); the bash `git diff` output is not truncated for large patches; the trainer accepts the dataset columns.
-4. **Server flags for the chosen model** (tool-call parser, `--return-tokens-as-token-ids`, etc.).
+4. **Server flags for the chosen model.** `rollout_server.py` sets the load-bearing ones; the tool-call parser
+   (`hermes` default, `--tool-parser`) must match the model.
 5. **Calibrate** `RewardConfig` cost weights/budget and the efficiency cap from first rollouts.
 6. **Confirm checkpoint save** at end of a short run (`save_strategy: steps` is set; the GRPO script's final-save and
    `push_to_hub` behavior were not verified) and that `volume.commit()` persisted it.
-7. **Modal credentials inside the container** for Halo's `modal` sandbox backend (untested), plus a Secret for grader
-   credentials if the grader needs them (`HALO_GRADER_SECRET`).
+7. **Modal sandboxes from the trainer job** (untested): `hf_launch.py` passes `MODAL_TOKEN_ID`/`MODAL_TOKEN_SECRET` as
+   HF secrets and sets `HALO_SANDBOX_BACKEND=modal`, `HALO_SANDBOX_REPL=1` (what `whitehalo` sets). Check sandbox
+   start-up latency per rollout. Grader keys go in by name with `--secret`.
 8. Known limitation: grading runs synchronously inside the (sync) environment, so a slow grader blocks that rollout
    actor. Fine for a smoke run; revisit if throughput suffers.

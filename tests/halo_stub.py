@@ -14,7 +14,9 @@ from dataclasses import dataclass, field
 
 
 def install() -> bool:
-    if importlib.util.find_spec("halo") is not None and "halo" not in sys.modules:
+    if "halo" in sys.modules:
+        return False  # already installed by another test module (or real Halo imported): idempotent
+    if importlib.util.find_spec("halo") is not None:
         return False  # real Halo present: never shadow it
 
     def mod(name, **attrs):

@@ -84,7 +84,8 @@ def test_server_and_trainer_jobs_share_a_group_and_the_trainer_dials_the_alias(t
                                                      "OPENAI_API_KEY"}
     env = dict(e.split("=", 1) for e in flag_values(trainer, "-e"))
     assert env["HALO_SANDBOX_BACKEND"] == "modal" and env["HALO_SANDBOX_REPL"] == "1"
-    assert env["PYTHONPATH"] == "/inputs/code:/inputs/pkgs:/workspace" and env["NCCL_NET"] == "Socket"
+    assert env["PYTHONPATH"] == "/inputs/code:/inputs/pkgs:/workspace" and env["NCCL_DEBUG"] == "INFO"
+    assert env["HALO_DATASET_NUM_PROC"] == "1" and env["HF_DATASETS_CACHE"].startswith("/tmp/")
     assert flag_values(trainer, "-v") == [".:/inputs:ro", "hf://buckets/me/halo-runs:/outputs"]
     assert "public.ecr.aws/whitecircle/halo:hopper-1.3.0" in trainer
     bash, flag, script = trainer[trainer.index("--") + 1:]
@@ -198,6 +199,28 @@ def test_standin_grader_is_refused_for_training_but_allowed_for_evals(tmp_path, 
     assert verdict.passed and "NOT judged" in verdict.detail
 
 
+def standin_argv(tmp_path, diag):
+    argv = diag_argv(tmp_path, diag)
+    argv[argv.index("grader_pkg.backend:build")] = "repair_training.standin_grader:build"
+    i = argv.index("--max-steps")
+    del argv[i:i + 4]  # drop --max-steps 2 --save-steps 2: --smoke picks the step count
+    return argv
+
+
+def test_smoke_run_may_use_the_standin_but_stays_short_and_unpublished(tmp_path, diag):
+    argv = standin_argv(tmp_path, diag)
+    assert hf_launch.main(argv + ["--smoke"]) == 0
+    run_dir = tmp_path / "stage" / "runs" / "diag-v1"
+    assert json.loads((run_dir / "manifest.json").read_text())["smoke"] is True
+    config = json.loads((run_dir / "config.yaml").read_text())
+    assert config["max_steps"] == 3 and config["save_steps"] == 3  # the one checkpoint is saved at the last step
+    assert "--timeout 2h" in (tmp_path / "stage" / "submit.sh").read_text()
+    for name, extra, match in (("long", ["--max-steps", "50"], "at most 5 steps"),
+                               ("pub", ["--publish-hub-model-id", "me/m"], "never publish")):
+        with pytest.raises(SystemExit, match=match):
+            hf_launch.main(standin_argv(tmp_path / name, diag) + ["--smoke", *extra])
+
+
 def test_server_auth_headers_and_open_server_refusal(monkeypatch):
     import urllib.error
 
@@ -229,3 +252,12 @@ def test_wait_for_server_polls_then_gives_up():
     assert slept == [10, 10]
     with pytest.raises(SystemExit, match="not healthy after 20s"):
         hf_launch.wait_for_server("http://x", 20, poll_s=10, probe=lambda _: False, sleep=lambda _: None)
+
+
+def test_num_generations_reaches_the_config(tmp_path, diag):
+    assert hf_launch.main(diag_argv(tmp_path, diag, "--num-generations", "8", "--max-turns", "12",
+                                    "--rollout-max-tokens", "2048")) == 0
+    config = json.loads((tmp_path / "stage" / "runs" / "diag-v1" / "config.yaml").read_text())
+    assert config["num_generations"] == 8 and config["max_turns"] == 12 and config["rollout_max_tokens"] == 2048
+    with pytest.raises((SystemExit, ValueError)):
+        hf_launch.main(diag_argv(tmp_path / "bad", diag, "--num-generations", "3"))  # 8 rows/step not divisible

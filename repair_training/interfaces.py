@@ -133,6 +133,9 @@ class GraderVerdict:
 
     passed: bool
     detail: str = ""
+    # Reward for a FAILED verdict, in [0, 1): a grader may credit part of the task (e.g. the right root cause with
+    # weak evidence). Ignored when passed; 0.0 = plain failure. A pass always out-earns any partial credit.
+    partial_credit: float = 0.0
 
 
 class GraderError(RuntimeError):

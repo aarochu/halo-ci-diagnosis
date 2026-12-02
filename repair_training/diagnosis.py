@@ -158,10 +158,12 @@ def submit_diagnosis(case: DiagnosisCase, reply_or_submission: str | DiagnosisSu
         verdict = grader.grade_diagnosis(case.case_id, submission)
     except Exception as exc:  # no verdict was produced: not the policy's doing
         return ScoredEpisode("error", None, None, usage, error=f"grader error: {type(exc).__name__}: {exc}")
-    if not isinstance(verdict, GraderVerdict) or not isinstance(verdict.passed, bool):
+    credit = getattr(verdict, "partial_credit", None)
+    if not isinstance(verdict, GraderVerdict) or not isinstance(verdict.passed, bool) \
+            or isinstance(credit, bool) or not isinstance(credit, (int, float)) or not 0.0 <= credit < 1.0:
         return ScoredEpisode("error", None, None, usage, error=f"grader returned a malformed verdict: {verdict!r}")
-    return _scored(verdict.passed, usage, cfg, verdict.detail)
+    return _scored(verdict.passed, usage, cfg, verdict.detail, 0.0 if verdict.passed else float(credit))
 
 
-def _scored(passed: bool, usage: Usage, cfg: RewardConfig, detail: str) -> ScoredEpisode:
-    return ScoredEpisode("scored", passed, compute_reward(passed, usage, cfg), usage, detail=detail)
+def _scored(passed: bool, usage: Usage, cfg: RewardConfig, detail: str, partial_credit: float = 0.0) -> ScoredEpisode:
+    return ScoredEpisode("scored", passed, compute_reward(passed, usage, cfg, partial_credit), usage, detail=detail)

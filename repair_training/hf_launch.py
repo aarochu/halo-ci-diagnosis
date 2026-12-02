@@ -105,7 +105,8 @@ def _local(stage: Path, container_path: str) -> str:
 def build_stage(stage: Path, *, run_id: str, reward_mode: str, task: str, dataset_path: str, ci_dataset_root: str,
                 heldout_manifest: str, no_heldout_check: bool, backend: str, packages: list[str],
                 sandbox_backend: str, base_model: str, trainer_gpus: int, max_steps: int, save_steps: int,
-                resume: bool = False, publish_hub_model_id: str = "", manifest_extra: dict | None = None,
+                num_generations: int = RunConfig.num_generations, max_turns: int = RunConfig.max_turns,
+                rollout_max_tokens: int = RunConfig.rollout_max_tokens, resume: bool = False, publish_hub_model_id: str = "", manifest_extra: dict | None = None,
                 allow_standin: bool = False) -> tuple[RunConfig, int, str]:
     """Stage, validate the staged copies, and write runs/<run-id>/{config, manifest}. Raises ValueError on any
     refusal. Returns (the run as the container sees it, case count, config file name). Shared with modal_eval."""
@@ -118,6 +119,7 @@ def build_stage(stage: Path, *, run_id: str, reward_mode: str, task: str, datase
     common = dict(
         run_id=run_id, reward_mode=reward_mode, task=task, base_model=base_model, backend=backend,
         sandbox_backend=sandbox_backend, gpu=f"H200:{trainer_gpus}", max_steps=max_steps, save_steps=save_steps,
+        num_generations=num_generations, max_turns=max_turns, rollout_max_tokens=rollout_max_tokens,
         no_heldout_check=no_heldout_check, resume=resume, publish_hub_model_id=publish_hub_model_id,
         reward=RewardConfig(mode=reward_mode),
     )
@@ -142,15 +144,33 @@ def build_stage(stage: Path, *, run_id: str, reward_mode: str, task: str, datase
     return container, len(cases), config_name
 
 
+SMOKE_MAX_STEPS = 5  # a --smoke run tests plumbing only; its checkpoints are not a model
+SMOKE_DEFAULT_STEPS = 3
+
+
+# HF Jobs: leave NCCL's interface/transport choice to NCCL, as Halo's own network-group recipe does. The single-host
+# settings (NCCL_SOCKET_IFNAME=^docker,veth, NCCL_NET=Socket, ...) broke weight sync between HF jobs (run diag-smoke-1:
+# "NCCL error: remote process exited or there was a network error" at init_weight_transfer_engine). INFO logs the
+# interface and ports NCCL picks on both sides.
+HF_NCCL_ENV = {"NCCL_DEBUG": "INFO"}
+
+
+def hf_server_env(spec: ServerSpec) -> dict[str, str]:
+    return {**{k: v for k, v in server_env(spec).items() if not k.startswith("NCCL_")}, **HF_NCCL_ENV}
+
+
 def trainer_env(sandbox_backend: str, extra_pythonpath: bool) -> dict[str, str]:
-    nccl = {k: v for k, v in server_env(ServerSpec(model="-")).items() if k.startswith("NCCL_")}  # same on both sides
     pythonpath = ":".join([f"{INPUTS}/code", *([f"{INPUTS}/pkgs"] if extra_pythonpath else []), "/workspace"])
     return {
         "PYTHONPATH": pythonpath,
         "HF_HOME": f"{OUTPUTS}/hf",
+        # Dataset maps stay off the bucket mount and in-process: run diag-v1 lost a map worker ("subprocess has
+        # abruptly died") with 17 workers caching under /outputs/hf; our datasets are tens of rows.
+        "HF_DATASETS_CACHE": "/tmp/hf-datasets",
+        "HALO_DATASET_NUM_PROC": "1",
         "PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True",
         "DIST_NCCL_TIMEOUT_MINUTES": "60",
-        **nccl,
+        **HF_NCCL_ENV,
         **SANDBOX_ENV.get(sandbox_backend, {}),
     }
 
@@ -173,7 +193,7 @@ def _job(name: str, flavor: str, timeout: str, group: str, env: dict[str, str], 
 
 def commands(run: RunConfig, spec: ServerSpec, args: argparse.Namespace, stage: Path, config_name: str) -> list[str]:
     group = args.network_group or f"halo-{run.run_id}"
-    server = _job(f"{run.run_id}-vllm", args.server_flavor, args.timeout, group, server_env(spec), ["HF_TOKEN"],
+    server = _job(f"{run.run_id}-vllm", args.server_flavor, args.timeout, group, hf_server_env(spec), ["HF_TOKEN"],
                   [], VLLM_IMAGE, ["vllm", "serve", *vllm_serve_args(spec)], alias=SERVER_ALIAS,
                   namespace=args.namespace)
     run_dir = f"{INPUTS}/runs/{run.run_id}"
@@ -280,7 +300,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--trainer-flavor", default="h200", choices=sorted(FLAVORS),
                    help="h200 (1 GPU) suits a smoke run; h200x2/x4/x8 for real runs")
     p.add_argument("--server-flavor", default="h200", choices=sorted(FLAVORS))
-    p.add_argument("--timeout", default="4h")
+    p.add_argument("--timeout", default="", help="job timeout (default 4h; 2h with --smoke)")
     p.add_argument("--network-group", default="")
     p.add_argument("--server-wait", type=int, default=1800, help="seconds the trainer waits for the server")
     p.add_argument("--sandbox-backend", default="modal", choices=sorted(SANDBOX_ENV))
@@ -288,11 +308,28 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--tool-parser", default="hermes")
     p.add_argument("--max-steps", type=int, default=RunConfig.max_steps)
     p.add_argument("--save-steps", type=int, default=RunConfig.save_steps)
+    p.add_argument("--num-generations", type=int, default=RunConfig.num_generations,
+                   help="rollouts per prompt (GRPO group size); must divide the rows per step (8 per GPU)")
+    p.add_argument("--max-turns", type=int, default=RunConfig.max_turns, help="assistant turns per episode")
+    p.add_argument("--rollout-max-tokens", type=int, default=RunConfig.rollout_max_tokens,
+                   help="tokens per generated turn; a runaway turn stalls the whole step until it ends")
     p.add_argument("--heldout-manifest", default="")
     p.add_argument("--no-heldout-check", action="store_true")
     p.add_argument("--resume", action="store_true")
     p.add_argument("--publish-hub-model-id", default="")
+    p.add_argument("--smoke", action="store_true",
+                   help=f"plumbing test (launch, weight sync, checkpoints): at most {SMOKE_MAX_STEPS} steps (default "
+                        f"{SMOKE_DEFAULT_STEPS}); the only training run that may use the stand-in grader")
     args = p.parse_args(argv)
+    max_steps_given = "--max-steps" in argv or any(a.startswith("--max-steps=") for a in argv)
+    if args.smoke:
+        if not max_steps_given:
+            args.max_steps = SMOKE_DEFAULT_STEPS
+        if args.max_steps > SMOKE_MAX_STEPS:
+            raise SystemExit(f"--smoke runs at most {SMOKE_MAX_STEPS} steps (got --max-steps {args.max_steps})")
+        if args.publish_hub_model_id:
+            raise SystemExit("--smoke runs are plumbing tests: they never publish a model")
+    args.timeout = args.timeout or ("2h" if args.smoke else "4h")
 
     if args.bucket.count("/") != 1 or not all(args.bucket.split("/")):
         raise SystemExit("--bucket must be <namespace>/<bucket>")
@@ -307,15 +344,18 @@ def main(argv: list[str] | None = None) -> int:
             no_heldout_check=args.no_heldout_check, backend=args.backend, packages=args.package,
             sandbox_backend=args.sandbox_backend, base_model=args.base_model,
             trainer_gpus=FLAVORS[args.trainer_flavor], max_steps=args.max_steps, save_steps=args.save_steps,
-            resume=args.resume, publish_hub_model_id=args.publish_hub_model_id,
-            manifest_extra={"platform": "hf-jobs",
-                            "flavors": {"trainer": args.trainer_flavor, "server": args.server_flavor}})
+            num_generations=args.num_generations, max_turns=args.max_turns,
+            rollout_max_tokens=args.rollout_max_tokens, resume=args.resume, publish_hub_model_id=args.publish_hub_model_id,
+            manifest_extra={"platform": "hf-jobs", "smoke": args.smoke,
+                            "flavors": {"trainer": args.trainer_flavor, "server": args.server_flavor}},
+            allow_standin=args.smoke)
     except ValueError as exc:
         raise SystemExit(f"refusing to prepare: {exc}")
     spec = ServerSpec(model=container.base_model, tensor_parallel=FLAVORS[args.server_flavor],
                       tool_parser=args.tool_parser)
     jobs = commands(container, spec, args, stage, config_name)
     header = ("#!/usr/bin/env bash\nset -euo pipefail\ncd \"$(dirname \"$0\")\"  # -v .:/inputs uploads this stage\n"
+              "export MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*'  # Git Bash on Windows: keep .:/inputs as written\n"
               "# 1. rollout server  2. trainer (waits for the server)\n")
     if args.namespace:
         header = header.replace("# 1.", f"# billed to HF organization {args.namespace}\n# 1.")

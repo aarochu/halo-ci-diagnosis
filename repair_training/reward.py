@@ -1,6 +1,6 @@
 """Reward logic. Pure Python: no Halo, no benchmark.
 
-Repair-only:  1.0 for a grader-confirmed pass, 0.0 for a graded failure.
+Repair-only:  1.0 for a grader-confirmed pass, 0.0 for a graded failure (or the grader's partial credit, < 1.0).
 Cost-aware:   the same gate, plus ``efficiency_bonus`` in [0, max_efficiency_bonus], paid only after a pass.
 
 Cost units (the bonus is a function of this single number):
@@ -56,7 +56,7 @@ class RewardConfig:
 
 @dataclass(frozen=True)
 class RewardResult:
-    objective: float  # 1.0 pass / 0.0 fail
+    objective: float  # 1.0 pass / grader partial credit in [0, 1) / 0.0 fail
     efficiency_bonus: float  # always 0.0 unless cost_aware and passed and usage known
     cost_units: float | None  # None when a weighted component is missing
     usage_missing: tuple[str, ...] = ()
@@ -78,10 +78,13 @@ def cost_units(usage: Usage, cfg: RewardConfig) -> tuple[float | None, tuple[str
     return sum((value or 0) * weight for _, value, weight in parts), ()
 
 
-def compute_reward(passed: bool, usage: Usage, cfg: RewardConfig) -> RewardResult:
+def compute_reward(passed: bool, usage: Usage, cfg: RewardConfig, partial_credit: float = 0.0) -> RewardResult:
+    """``partial_credit`` (in [0, 1)) is the objective of a FAILED verdict; the efficiency bonus is paid only on a pass."""
+    if not 0.0 <= partial_credit < 1.0:
+        raise ValueError(f"partial_credit must be in [0, 1), got {partial_credit!r}")
     cost, missing = cost_units(usage, cfg)
     if not passed or cfg.mode != COST_AWARE or cost is None:
-        return RewardResult(1.0 if passed else 0.0, 0.0, cost, missing)
+        return RewardResult(1.0 if passed else partial_credit, 0.0, cost, missing)
     bonus = cfg.max_efficiency_bonus * min(1.0, max(0.0, 1.0 - cost / cfg.cost_budget))
     return RewardResult(1.0, bonus, cost, ())
 

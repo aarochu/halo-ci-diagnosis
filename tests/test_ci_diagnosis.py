@@ -343,3 +343,13 @@ def test_real_pilot_case_local_integration(tmp_path):
     null_ids = [i for i, r in bundle.incidents.items() if r["diagnosis"] is None]
     assert len(null_ids) == 951 and not set(null_ids) & {c.case_id for c in eligible}
     assert {r["incident_id"] for r in rejected} == set(null_ids)
+
+
+def test_prompt_says_to_cite_the_error_lines():
+    # Held-out analysis of diag-v5: right-cause answers cited the end of the log, not the error lines they had found.
+    import ast
+    from pathlib import Path
+    tree = ast.parse((Path(__file__).parents[1] / "repair_training" / "halo_env.py").read_text(encoding="utf-8"))
+    prompt = next(node.value.value for node in tree.body if isinstance(node, ast.Assign)
+                  and getattr(node.targets[0], "id", "") == "DIAGNOSIS_SYSTEM_PROMPT")
+    assert "lines that show the error itself" in prompt and "not the end of the log" in prompt

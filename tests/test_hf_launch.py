@@ -274,3 +274,9 @@ def test_optimizer_and_sampling_flags_reach_the_config(tmp_path, diag):
     assert config["beta"] == 0.04 and config["rollout_temperature"] == 1.0
     with pytest.raises((SystemExit, ValueError)):
         hf_launch.main(diag_argv(tmp_path / "neg", diag, "--beta", "-1"))
+
+
+def test_seed_reaches_the_config(tmp_path, diag):
+    assert hf_launch.main(diag_argv(tmp_path, diag, "--seed", "7")) == 0
+    config = json.loads((tmp_path / "stage" / "runs" / "diag-v1" / "config.yaml").read_text())
+    assert config["seed"] == 7

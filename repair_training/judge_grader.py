@@ -12,6 +12,13 @@ agent opened, with lines in range). The grader then:
    opened) earns ``answer_credit`` (default 0.1), so answering always beats running out of turns (which scores 0);
    too-broad citations earn 0.
 
+Decomposed rubric (``--backend repair_training.judge_grader:build_decomposed``): the judge also says whether the
+missing_information is honest and whether the root cause avoids unsupported claims, and the reward adds up the parts
+of a good diagnosis so a wrong-evidence answer still has a gradient toward the right lines:
+
+    0.1 (valid, judged answer) + 0.4 right cause + 0.3 evidence supports that cause + 0.1 calibrated (honest
+    missing_information AND no unsupported claims or hedging); all four = pass (1.0); too-broad citations still 0.
+
 Anything that prevents a verdict (no API key, outage, unparseable judge reply after retries, unknown case) raises
 ``GraderError``: the episode is invalid, never a zero-reward example.
 
@@ -56,6 +63,17 @@ Decide two things:
 
 Reply with only a JSON object: {"root_cause_matches": true|false, "evidence_supports": true|false, "reason": "<one sentence>"}"""
 
+BINARY, DECOMPOSED = "binary", "decomposed"
+RUBRICS = (BINARY, DECOMPOSED)
+# Decomposed rubric weights (a failed verdict's partial credit is their sum; all parts = pass = 1.0).
+W_ANSWER, W_CAUSE, W_EVIDENCE, W_CALIBRATED = 0.1, 0.4, 0.3, 0.1
+
+JUDGE_SYSTEM_DECOMPOSED = JUDGE_SYSTEM.rsplit("\n\nReply with only", 1)[0] + """
+- missing_information_ok: the submission's missing_information names things the evidence genuinely does not establish, and is not used to avoid committing to a cause. An empty list is fine when the evidence is conclusive. It is false if the list claims something is missing that the excerpts or reference show, or is padded with generic items.
+- no_unsupported_claims: the root cause asserts nothing specific (file, version, call site, mechanism) that neither the excerpts nor the reference support, and does not hedge among several alternative causes.
+
+Reply with only a JSON object: {"root_cause_matches": true|false, "evidence_supports": true|false, "missing_information_ok": true|false, "no_unsupported_claims": true|false, "reason": "<one sentence>"}"""
+
 Post = Callable[[str, dict, dict, float], dict]
 
 
@@ -82,7 +100,8 @@ def _first_json_object(text: str) -> dict:
 class JudgeGrader:
     def __init__(self, bundle_root: str | Path, api_key: str, *, model: str = DEFAULT_OPENROUTER_MODEL,
                  url: str = OPENROUTER_URL, max_cited_lines: int = MAX_CITED_LINES,
-                 partial_credit: float = PARTIAL_CREDIT, answer_credit: float = ANSWER_CREDIT, retries: int = 4,
+                 partial_credit: float = PARTIAL_CREDIT, answer_credit: float = ANSWER_CREDIT, rubric: str = BINARY,
+                 retries: int = 4,
                  timeout: float = 90.0, post: Post = _post_json, sleep: Callable[[float], None] = time.sleep):
         if not api_key:
             raise GraderError("judge API key is empty: set OPENROUTER_API_KEY (or OPENAI_API_KEY)")
@@ -91,6 +110,9 @@ class JudgeGrader:
             raise ValueError(f"need 0 <= answer_credit <= partial_credit < 1, got {answer_credit}, {partial_credit}")
         self.max_cited_lines, self.retries, self.timeout = max_cited_lines, retries, timeout
         self.partial_credit, self.answer_credit = partial_credit, answer_credit
+        if rubric not in RUBRICS:
+            raise ValueError(f"rubric must be one of {RUBRICS}, got {rubric!r}")
+        self.rubric = rubric
         self._headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
         self._post, self._sleep = post, sleep
         bundle = load_bundle(self.bundle_root)
@@ -109,11 +131,21 @@ class JudgeGrader:
                                         f"evidence (judge not called)", components={"broad_citations": 1.0})
         result = self._judge(self._references[case_id], submission, self._excerpts(case, submission))
         matches, supported = result["root_cause_matches"], result["evidence_supports"]
-        detail = f"judge {self.model}: root_cause_matches={matches} evidence_supports={supported}: {result['reason']}"
-        credit = self.partial_credit if matches and not supported else self.answer_credit
-        return GraderVerdict(matches and supported, detail[:1000], partial_credit=credit,
-                             components={"broad_citations": 0.0, "cause_match": float(matches),
-                                         "evidence_supports": float(supported)})
+        detail = f"judge {self.model}: root_cause_matches={matches} evidence_supports={supported}"
+        components = {"broad_citations": 0.0, "cause_match": float(matches), "evidence_supports": float(supported)}
+        if self.rubric == DECOMPOSED:
+            honest, grounded = result["missing_information_ok"], result["no_unsupported_claims"]
+            detail += f" missing_information_ok={honest} no_unsupported_claims={grounded}"
+            components |= {"missing_information_ok": float(honest), "no_unsupported_claims": float(grounded)}
+            evidenced, calibrated = matches and supported, honest and grounded
+            passed = evidenced and calibrated
+            credit = W_ANSWER + W_CAUSE * matches + W_EVIDENCE * evidenced + W_CALIBRATED * calibrated
+            credit = 0.0 if passed else round(credit, 6)
+        else:
+            passed = matches and supported
+            credit = self.partial_credit if matches and not supported else self.answer_credit
+        return GraderVerdict(passed, f"{detail}: {result['reason']}"[:1000], partial_credit=credit,
+                             components=components)
 
     def _excerpts(self, case: DiagnosisCase, submission: DiagnosisSubmission) -> str:
         store, by_id = EvidenceStore(self.bundle_root, case), {a.asset_id: a for a in case.evidence}
@@ -138,8 +170,11 @@ class JudgeGrader:
                 f"<submission>\n{json.dumps(shown, ensure_ascii=False)}\n</submission>\n\n"
                 f"<excerpts>\n{excerpts}\n</excerpts>")
         # 1500: the judge may spend part of its budget reasoning before the verdict; 300 truncated a real reply
+        system = JUDGE_SYSTEM_DECOMPOSED if self.rubric == DECOMPOSED else JUDGE_SYSTEM
+        fields = ("root_cause_matches", "evidence_supports") + (
+            ("missing_information_ok", "no_unsupported_claims") if self.rubric == DECOMPOSED else ())
         body = {"model": self.model, "temperature": 0, "max_tokens": 1500,
-                "messages": [{"role": "system", "content": JUDGE_SYSTEM}, {"role": "user", "content": user}]}
+                "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]}
         last: Exception | None = None
         for attempt in range(self.retries):
             if attempt:
@@ -148,8 +183,7 @@ class JudgeGrader:
                 reply = self._post(self.url, self._headers, body, self.timeout)
                 content = reply["choices"][0]["message"]["content"] or ""
                 result = _first_json_object(content)
-                if not (isinstance(result.get("root_cause_matches"), bool)
-                        and isinstance(result.get("evidence_supports"), bool)):
+                if not all(isinstance(result.get(f), bool) for f in fields):
                     raise ValueError(f"judge reply lacks boolean verdict fields: {content[:200]!r}")
                 result["reason"] = str(result.get("reason", ""))
                 return result
@@ -162,7 +196,7 @@ class JudgeGrader:
         raise GraderError(f"judge gave no verdict after {self.retries} attempts: {type(last).__name__}: {last}")
 
 
-def build() -> DiagnosisBackend:
+def build(rubric: str = BINARY) -> DiagnosisBackend:
     root = os.environ.get("CI_DATASET_ROOT") or DEFAULT_BUNDLE_ROOT
     max_lines = int(os.environ.get("DIAGNOSIS_MAX_CITED_LINES") or MAX_CITED_LINES)
     credit = float(os.environ.get("DIAGNOSIS_PARTIAL_CREDIT") or PARTIAL_CREDIT)
@@ -173,4 +207,9 @@ def build() -> DiagnosisBackend:
         key, url, model = os.environ.get("OPENAI_API_KEY", ""), OPENAI_URL, DEFAULT_OPENAI_MODEL
     model = os.environ.get("DIAGNOSIS_JUDGE_MODEL") or model
     return DiagnosisBackend(grader=JudgeGrader(root, key, model=model, url=url, max_cited_lines=max_lines,
-                                               partial_credit=credit, answer_credit=answer_credit))
+                                               partial_credit=credit, answer_credit=answer_credit, rubric=rubric))
+
+
+def build_decomposed() -> DiagnosisBackend:
+    """The judge grader with the decomposed rubric (cause, evidence, calibration scored separately)."""
+    return build(DECOMPOSED)

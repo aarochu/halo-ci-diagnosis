@@ -150,3 +150,39 @@ def test_verdicts_carry_their_components_for_logging(bundle_dir):
     assert v.components == {"broad_citations": 0.0, "cause_match": 1.0, "evidence_supports": 0.0}
     broad = grader(bundle_dir, FakeJudge(), max_cited_lines=0).grade_diagnosis(case.case_id, sub)
     assert broad.components == {"broad_citations": 1.0}
+
+
+def decomposed_verdict(matches=True, supports=True, honest=True, grounded=True):
+    return json.dumps({"root_cause_matches": matches, "evidence_supports": supports,
+                       "missing_information_ok": honest, "no_unsupported_claims": grounded, "reason": "r"})
+
+
+def test_decomposed_rubric_adds_up_the_parts(bundle_dir):
+    case, sub = good_submission(bundle_dir)
+    expected = [  # (verdict fields, passed, partial credit)
+        ((True, True, True, True), True, 0.0),
+        ((True, True, True, False), False, 0.8),  # right and evidenced but hedged: not a pass
+        ((True, False, True, True), False, 0.6),
+        ((True, False, False, False), False, 0.5),
+        ((False, True, True, True), False, 0.2),  # evidence for a wrong cause earns nothing
+        ((False, False, False, False), False, 0.1),
+    ]
+    for fields, passed, credit in expected:
+        judge = FakeJudge(decomposed_verdict(*fields))
+        v = grader(bundle_dir, judge, rubric="decomposed").grade_diagnosis(case.case_id, sub)
+        assert (v.passed, v.partial_credit) == (passed, credit), fields
+        assert v.components["missing_information_ok"] == float(fields[2])
+    assert "missing_information_ok" in judge.calls[0]["messages"][0]["content"]
+    # a binary-shaped reply is not a decomposed verdict: retried, then an error (never a silent 0)
+    with pytest.raises(GraderError, match="no verdict"):
+        grader(bundle_dir, FakeJudge(*[verdict()] * 4), rubric="decomposed").grade_diagnosis(case.case_id, sub)
+    with pytest.raises(ValueError):
+        grader(bundle_dir, FakeJudge(), rubric="lenient")
+
+
+def test_decomposed_backend_builds_and_binary_stays_the_default(bundle_dir, monkeypatch):
+    from repair_training.diagnosis import load_diagnosis_backend
+    monkeypatch.setenv("CI_DATASET_ROOT", str(bundle_dir))
+    monkeypatch.setenv("OPENROUTER_API_KEY", "k")
+    assert load_diagnosis_backend("repair_training.judge_grader:build_decomposed").grader.rubric == "decomposed"
+    assert load_diagnosis_backend("repair_training.judge_grader:build").grader.rubric == "binary"

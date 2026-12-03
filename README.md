@@ -19,8 +19,10 @@ reward units are in [docs/TRAINING.md](docs/TRAINING.md).
 | 4b below (single-host launcher: writes config + compose files, prints commands) | verified locally (no Docker run) |
 | 5-8 below (Modal trainer launch, resume, checkpoint download) | **not yet run**; not the recommended training route |
 
-A real training rollout has not run yet: real Halo, vLLM, NCCL and HF Jobs have never executed against this code. See
-"What remains" in [docs/TRAINING.md](docs/TRAINING.md).
+Training has run on HF Jobs: run diag-v5 (100 steps, CI diagnosis) is the first that did not collapse. Its exact
+launch command, settings, results and the fixes from earlier failed runs are in
+[docs/runs/diag-v5.md](docs/runs/diag-v5.md). On 13 held-out cases from unseen repositories it beats the base model
+(mean reward 0.36 at checkpoints 50/75 vs 0.20).
 
 **Where training runs.** Halo's environmental GRPO pushes weights from the trainer to a separate vLLM server over an
 NCCL group (IPv4 only, trainer binds port 51216), and the two need different, ABI-incompatible images. The competition
@@ -37,7 +39,7 @@ credits map onto that like this:
 A single GPU host with Docker (step 4b) works too. Modal cannot host the server/trainer pair across containers, so
 `modal_launch.py` is not the training route.
 
-## Training on Hugging Face Jobs (not yet run)
+## Training on Hugging Face Jobs (verified: see [docs/runs/diag-v5.md](docs/runs/diag-v5.md))
 
 Needs: the competition's HF credits claimed (150 per participant: a coupon link credits your personal account, an
 organization invite credits the organization; check Settings → Billing → Credits), a **Write** token (fine-grained

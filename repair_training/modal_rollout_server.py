@@ -26,7 +26,7 @@ import modal
 
 from repair_training.rollout_server import DEFAULT_PORT, VLLM_IMAGE, ServerSpec, server_env, vllm_serve_args
 
-MODEL = os.environ.get("ROLLOUT_MODEL", "Qwen/Qwen3-4B-Instruct-2507")
+MODEL = os.environ.get("ROLLOUT_MODEL") or "Qwen/Qwen3-4B-Instruct-2507"  # empty counts as unset
 GPU = os.environ.get("ROLLOUT_GPU", "H100")
 API_KEY_SECRET = "rollout-api-key"  # Modal Secret holding VLLM_API_KEY
 SPEC = ServerSpec(
@@ -46,7 +46,8 @@ image = (
     # Modal's runtime needs its client's dependencies (grpclib, ...) in the image's Python; the trainer image gets the
     # same install in modal_eval.py. pip keeps vLLM's already-satisfying versions.
     .run_commands("pip install 'modal==1.7.0'")
-    .env({**server_env(SPEC), "HF_HOME": "/mnt/halo/hf"})
+    # ROLLOUT_MODEL travels into the container so its SPEC (read at import) serves the same model as the local one
+    .env({**server_env(SPEC), "HF_HOME": "/mnt/halo/hf", "ROLLOUT_MODEL": MODEL})
     .add_local_python_source("repair_training")
 )
 volume = modal.Volume.from_name("halo-runs", create_if_missing=True, version=2)  # shared HF cache with training

@@ -65,7 +65,7 @@ sign-flip test over the 13 cases.
 Training generalizes to unseen repositories: from step 50 every checkpoint beats the base model, mostly by naming the
 right root cause (0.1 -> 0.5) and always giving a valid answer. Held-out reward peaks at steps 50-75 while training
 reward keeps rising, an early hint of overfitting the 36 cases (13 cases: within noise). Almost no answer earns a full
-pass: the judge rarely accepts the cited lines as showing the failure, so evidence citation is the next thing to fix.
+pass: the judge rarely accepts the cited lines as showing the failure, so evidence citation is the next thing to fix. Breakdown and examples: [diag-v5-heldout-analysis.md](diag-v5-heldout-analysis.md).
 
 Reproduce one row (Git Bash on Windows needs `MSYS_NO_PATHCONV=1`; HF_TOKEN must read the private bucket):
 

@@ -106,12 +106,14 @@ class JudgeGrader:
         cited = sum(c.last_line - c.first_line + 1 for c in submission.citations)
         if cited > self.max_cited_lines:
             return GraderVerdict(False, f"citations span {cited} lines (> {self.max_cited_lines}): not specific "
-                                        f"evidence (judge not called)")
+                                        f"evidence (judge not called)", components={"broad_citations": 1.0})
         result = self._judge(self._references[case_id], submission, self._excerpts(case, submission))
         matches, supported = result["root_cause_matches"], result["evidence_supports"]
         detail = f"judge {self.model}: root_cause_matches={matches} evidence_supports={supported}: {result['reason']}"
         credit = self.partial_credit if matches and not supported else self.answer_credit
-        return GraderVerdict(matches and supported, detail[:1000], partial_credit=credit)
+        return GraderVerdict(matches and supported, detail[:1000], partial_credit=credit,
+                             components={"broad_citations": 0.0, "cause_match": float(matches),
+                                         "evidence_supports": float(supported)})
 
     def _excerpts(self, case: DiagnosisCase, submission: DiagnosisSubmission) -> str:
         store, by_id = EvidenceStore(self.bundle_root, case), {a.asset_id: a for a in case.evidence}

@@ -20,7 +20,7 @@ from halo.environments.tasks.coding.swe import SweEnvironment
 from halo.environments.tools.accounting import TOTAL_TOOL_CALLS_KEY
 
 from .ci_dataset import DIAGNOSIS_TASK, EVIDENCE_DIR, EvidenceStore, inspected_from_commands, load_bundle, select_cases
-from .diagnosis import load_diagnosis_backend, submit_diagnosis
+from .diagnosis import diagnosis_metrics, load_diagnosis_backend, submit_diagnosis
 from .interfaces import case_from_row, load_backend
 from .reward import REPAIR, RewardConfig, usage_from_trajectory
 from .scoring import DEFAULT_MAX_PATCH_BYTES, submit_patch
@@ -286,7 +286,7 @@ class DiagnosisEnvironment(SweEnvironment):
         metrics = _score_metrics(super().rollout_metrics(trajectory), record)
         if record is not None:
             metrics["diagnosis/evidence_files_opened"] = float(len(record["inspected"]))
-        return metrics
+        return metrics | diagnosis_metrics(record)  # outcome rates + judge components (cause, evidence, ...)
 
 
 def register() -> None:

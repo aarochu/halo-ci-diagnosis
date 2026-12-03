@@ -150,21 +150,48 @@ def submit_diagnosis(case: DiagnosisCase, reply_or_submission: str | DiagnosisSu
         submission = reply_or_submission if isinstance(reply_or_submission, DiagnosisSubmission) \
             else parse_submission(reply_or_submission)
     except ValueError as exc:
-        return _scored(False, usage, cfg, f"unparseable submission (grader not called): {exc}")
+        return _scored(False, usage, cfg, f"unparseable submission (grader not called): {exc}", outcome=UNPARSEABLE)
     submission = canonical_citations(case, submission)
     problem = citation_problem(case, submission, inspected)
     if problem:
-        return _scored(False, usage, cfg, f"{problem} (grader not called)")
+        return _scored(False, usage, cfg, f"{problem} (grader not called)", outcome=INVALID_CITATION)
     try:
         verdict = grader.grade_diagnosis(case.case_id, submission)
     except Exception as exc:  # no verdict was produced: not the policy's doing
-        return ScoredEpisode("error", None, None, usage, error=f"grader error: {type(exc).__name__}: {exc}")
+        return ScoredEpisode("error", None, None, usage, error=f"grader error: {type(exc).__name__}: {exc}",
+                             outcome=GRADER_ERROR)
     credit = getattr(verdict, "partial_credit", None)
     if not isinstance(verdict, GraderVerdict) or not isinstance(verdict.passed, bool) \
             or isinstance(credit, bool) or not isinstance(credit, (int, float)) or not 0.0 <= credit < 1.0:
-        return ScoredEpisode("error", None, None, usage, error=f"grader returned a malformed verdict: {verdict!r}")
-    return _scored(verdict.passed, usage, cfg, verdict.detail, 0.0 if verdict.passed else float(credit))
+        return ScoredEpisode("error", None, None, usage, error=f"grader returned a malformed verdict: {verdict!r}",
+                             outcome=GRADER_ERROR)
+    components = {str(k): float(v) for k, v in dict(verdict.components).items()
+                  if isinstance(v, (int, float)) and not isinstance(v, bool)}
+    return _scored(verdict.passed, usage, cfg, verdict.detail, 0.0 if verdict.passed else float(credit),
+                   outcome=GRADED, components=components)
 
 
-def _scored(passed: bool, usage: Usage, cfg: RewardConfig, detail: str, partial_credit: float = 0.0) -> ScoredEpisode:
-    return ScoredEpisode("scored", passed, compute_reward(passed, usage, cfg, partial_credit), usage, detail=detail)
+def _scored(passed: bool, usage: Usage, cfg: RewardConfig, detail: str, partial_credit: float = 0.0, *,
+            outcome: str = "", components: dict[str, float] | None = None) -> ScoredEpisode:
+    return ScoredEpisode("scored", passed, compute_reward(passed, usage, cfg, partial_credit), usage, detail=detail,
+                         outcome=outcome, components=dict(components or {}))
+
+
+# How a diagnosis episode ended. Logged as rates (each episode adds 1.0 to exactly one), never rewarded.
+NO_ANSWER, UNPARSEABLE, INVALID_CITATION, GRADED, GRADER_ERROR = (
+    "no_answer", "unparseable", "invalid_citation", "graded", "grader_error")
+OUTCOMES = (NO_ANSWER, UNPARSEABLE, INVALID_CITATION, GRADED, GRADER_ERROR)
+
+
+def diagnosis_metrics(record: dict | None) -> dict[str, float]:
+    """Per-episode training metrics from a ScoredEpisode record (None = the episode never gave a final reply).
+    Every outcome key is always present (0.0 or 1.0), so their means are rates over all episodes; the grader's
+    components are present only on graded episodes, so their means are rates over graded episodes."""
+    if record is None:
+        outcome = NO_ANSWER
+    else:
+        outcome = record.get("outcome") or (GRADER_ERROR if record.get("status") == "error" else GRADED)
+    metrics = {f"diagnosis/outcome_{name}": float(name == outcome) for name in OUTCOMES}
+    for name, value in ((record or {}).get("components") or {}).items():
+        metrics[f"diagnosis/{name}"] = float(value)
+    return metrics

@@ -7,7 +7,7 @@ invalid so it never becomes a zero-reward example.
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from typing import Any
 
 from .interfaces import GraderVerdict, PatchGrader
@@ -24,6 +24,8 @@ class ScoredEpisode:
     usage: Usage
     detail: str = ""  # why a failure happened without grading, or the grader's own detail
     error: str | None = None
+    outcome: str = ""  # task-specific category of how the episode ended (logged, never rewarded)
+    components: dict[str, float] = field(default_factory=dict)  # the grader's verdict components, for logging
 
     def grade_fields(self) -> tuple[float, dict[str, float], str | None]:
         """(objective, shaping, invalid_reason) in the shape Halo's ``EpisodeGrade`` wants."""

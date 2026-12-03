@@ -142,3 +142,11 @@ def test_broad_citations_and_unanswered_episodes_earn_nothing(bundle_dir):
     looped = submit_diagnosis(case, "still searching...", store.inspected, USAGE,
                               grader(bundle_dir, FakeJudge()), RewardConfig())
     assert looped.reward.total == 0.0  # no final JSON (ran out of turns): below any answer
+
+
+def test_verdicts_carry_their_components_for_logging(bundle_dir):
+    case, sub = good_submission(bundle_dir)
+    v = grader(bundle_dir, FakeJudge(verdict(supports=False))).grade_diagnosis(case.case_id, sub)
+    assert v.components == {"broad_citations": 0.0, "cause_match": 1.0, "evidence_supports": 0.0}
+    broad = grader(bundle_dir, FakeJudge(), max_cited_lines=0).grade_diagnosis(case.case_id, sub)
+    assert broad.components == {"broad_citations": 1.0}

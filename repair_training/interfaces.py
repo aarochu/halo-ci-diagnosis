@@ -8,7 +8,7 @@ from __future__ import annotations
 import importlib
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping, Protocol
 
@@ -136,6 +136,9 @@ class GraderVerdict:
     # Reward for a FAILED verdict, in [0, 1): a grader may credit part of the task (e.g. the right root cause with
     # weak evidence). Ignored when passed; 0.0 = plain failure. A pass always out-earns any partial credit.
     partial_credit: float = 0.0
+    # What the verdict was made of, for logging only (never the reward): e.g. {"cause_match": 1.0,
+    # "evidence_supports": 0.0}. Values are numbers so training can average them into rates.
+    components: Mapping[str, float] = field(default_factory=dict)
 
 
 class GraderError(RuntimeError):

@@ -46,6 +46,7 @@ from repair_training.modal_rollout_server import API_KEY_SECRET, MODEL, app as s
 from repair_training.runconfig import halo_image_for_gpu
 
 STANDIN = "repair_training.standin_grader:build"
+OPENROUTER_BASE = "https://openrouter.ai/api"  # eval_command appends /v1
 EVAL_MODELS = "/mnt/halo/eval-models"  # checkpoints copied for serving, in the server's `halo-runs` volume
 TOKENIZER_FILES = ("tokenizer.json", "tokenizer_config.json", "chat_template.jinja")
 VOLUME_ROOT = "/vol"
@@ -128,7 +129,7 @@ def eval_command(run_id: str, base_url: str, model: str, num_examples: int, max_
 @app.function(image=image, volumes={VOLUME_ROOT: volume}, timeout=EVAL_TIMEOUT_S, cpu=4, memory=16384,
               secrets=[modal.Secret.from_name(API_KEY_SECRET), modal.Secret.from_name("huggingface-secret")])
 def evaluate(run_id: str, server_url: str, model: str, num_examples: int, max_workers: int, wait_s: int,
-             num_samples: int = 1) -> str:
+             num_samples: int = 1, external: bool = False) -> str:
     from repair_training.hf_launch import wait_for_server
     from repair_training.rollout_server import auth_headers, check_server, refuses_anonymous
 
@@ -138,18 +139,23 @@ def evaluate(run_id: str, server_url: str, model: str, num_examples: int, max_wo
         raise RuntimeError(f"no staged run at {stage}")
     os.symlink(stage, "/inputs")  # the config's paths are /inputs/..., as in an HF Jobs run
     config = json.loads(Path("/inputs/runs", run_id, "config.yaml").read_text(encoding="utf-8"))
-    wait_for_server(server_url, wait_s)
-    if not refuses_anonymous(server_url):
-        raise RuntimeError("the rollout server answered /v1/models without a key: refusing to use an open endpoint")
-    report = check_server(server_url, model, auth_headers())
-    print(json.dumps(report, indent=2))
-    if not report["ok"]:
-        raise RuntimeError(f"rollout server failed preflight: {report['problems']}")
+    if not external:  # our own vLLM server: wait for it and refuse an open or wrong endpoint
+        wait_for_server(server_url, wait_s)
+        if not refuses_anonymous(server_url):
+            raise RuntimeError("the rollout server answered /v1/models without a key: refusing an open endpoint")
+        report = check_server(server_url, model, auth_headers())
+        print(json.dumps(report, indent=2))
+        if not report["ok"]:
+            raise RuntimeError(f"rollout server failed preflight: {report['problems']}")
+    elif not os.environ.get("EXTERNAL_API_KEY"):
+        raise RuntimeError("external model eval needs EXTERNAL_API_KEY (attached by the local entrypoint)")
 
     results = Path(VOLUME_ROOT, "results", run_id)
     results.mkdir(parents=True, exist_ok=False)
     env = {**os.environ, "PYTHONPATH": ":".join(["/inputs/code", "/inputs/pkgs", "/workspace"]),
            "HALO_SANDBOX_BACKEND": "modal", "HALO_SANDBOX_REPL": "1"}
+    if external:  # Halo's eval client sends VLLM_API_KEY first: point it at the provider's key for this run only
+        env["VLLM_API_KEY"] = env["EXTERNAL_API_KEY"]
     proc = subprocess.run(eval_command(run_id, server_url, model, num_examples, max_workers, config, num_samples),
                           cwd="/workspace", env=env, capture_output=True, text=True)
     log = proc.stdout + proc.stderr
@@ -165,19 +171,24 @@ def evaluate(run_id: str, server_url: str, model: str, num_examples: int, max_wo
 def main(dataset_path: str, ci_dataset_root: str, run_id: str = "diag-eval", backend: str = STANDIN,
          package: str = "", num_examples: int = 5, max_workers: int = 4, wait_s: int = 1800,
          num_samples: int = 1, checkpoint: str = "", tokenizer_from: str = "", max_turns: int = 20,
-         rollout_max_tokens: int = 8192, max_observation_chars: int = 16384, temperature: float = 0.7) -> None:
+         rollout_max_tokens: int = 8192, max_observation_chars: int = 16384, temperature: float = 0.7,
+         external_model: str = "", external_url: str = OPENROUTER_BASE) -> None:
     from repair_training.hf_launch import build_stage
 
+    if external_model and checkpoint:
+        raise SystemExit("--external-model and --checkpoint are exclusive: an external model is not served here")
+    model = external_model or MODEL
     with tempfile.TemporaryDirectory() as tmp:
         stage = Path(tmp, run_id)
         try:
             _, n_cases, _ = build_stage(
                 stage, run_id=run_id, reward_mode="repair", task="ci_diagnosis", dataset_path=dataset_path,
                 ci_dataset_root=ci_dataset_root, heldout_manifest="", no_heldout_check=True, backend=backend,
-                packages=[package] if package else [], sandbox_backend="modal", base_model=MODEL, trainer_gpus=1,
+                packages=[package] if package else [], sandbox_backend="modal", base_model=model, trainer_gpus=1,
                 max_steps=2, save_steps=2, max_turns=max_turns, rollout_max_tokens=rollout_max_tokens,
                 max_observation_chars=max_observation_chars, rollout_temperature=temperature,
-                manifest_extra={"platform": "modal-eval", "model": MODEL, "checkpoint": checkpoint,
+                manifest_extra={"platform": "modal-eval", "model": model, "checkpoint": checkpoint,
+                                "external_url": external_url if external_model else "",
                                 "num_samples": num_samples}, allow_standin=True)
         except ValueError as exc:
             raise SystemExit(f"refusing to prepare: {exc}")
@@ -194,17 +205,25 @@ def main(dataset_path: str, ci_dataset_root: str, run_id: str = "diag-eval", bac
         print(fetch.remote(checkpoint, MODEL, tokenizer_from))
     elif MODEL.startswith(EVAL_MODELS + "/"):
         raise SystemExit(f"ROLLOUT_MODEL={MODEL} is a copied checkpoint: pass --checkpoint with its bucket path")
+    # Keys attached to this run only (never stored in the Modal account): the judge's, and an external model's.
+    keys = {k: os.environ[k] for k in ("OPENROUTER_API_KEY", "OPENAI_API_KEY") if os.environ.get(k)}
+    if backend != STANDIN and not keys:
+        raise SystemExit(f"grader {backend} needs OPENROUTER_API_KEY or OPENAI_API_KEY in the local environment")
+    if external_model:
+        key = os.environ.get("EXTERNAL_API_KEY") or (os.environ.get("OPENROUTER_API_KEY")
+                                                     if external_url == OPENROUTER_BASE else "")
+        if not key:
+            raise SystemExit("--external-model needs EXTERNAL_API_KEY (or OPENROUTER_API_KEY for OpenRouter)")
+        keys["EXTERNAL_API_KEY"] = key
     run_eval = evaluate
-    if backend != STANDIN:  # the judge's key, attached to this run only (never stored in the Modal account)
-        keys = {k: os.environ[k] for k in ("OPENROUTER_API_KEY", "OPENAI_API_KEY") if os.environ.get(k)}
-        if not keys:
-            raise SystemExit(f"grader {backend} needs OPENROUTER_API_KEY or OPENAI_API_KEY in the local environment")
+    if keys:
         run_eval = evaluate.with_options(secrets=[modal.Secret.from_name(API_KEY_SECRET),
                                                   modal.Secret.from_name("huggingface-secret"),
                                                   modal.Secret.from_dict(keys)])
-    url = serve.get_web_url()
+    # an external model needs no GPU here: the serve function is never called, so it never starts
+    url = external_url if external_model else serve.get_web_url()
     grader = "STAND-IN (citations only; root cause not judged)" if backend == STANDIN else backend
     print(f"# eval {run_id}: {min(num_examples, n_cases) if num_examples else n_cases} of {n_cases} cases, "
-          f"model {MODEL}, server {url}, grader {grader}")
-    print(run_eval.remote(run_id, url, MODEL, num_examples, max_workers, wait_s, num_samples))
+          f"model {model}, endpoint {url}, grader {grader}")
+    print(run_eval.remote(run_id, url, model, num_examples, max_workers, wait_s, num_samples, bool(external_model)))
     print(f"# results: modal volume get halo-eval results/{run_id} ./eval-{run_id}")

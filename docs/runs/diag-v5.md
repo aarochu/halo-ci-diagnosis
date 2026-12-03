@@ -61,11 +61,18 @@ sign-flip test over the 13 cases.
 | checkpoint-50 | **0.362** | 0 | 34 | 18 | 0 | 9/1 | 0.006 |
 | checkpoint-75 | 0.360 | 3 | 27 | 22 | 0 | 8/2 | 0.017 |
 | checkpoint-100 | 0.315 | 0 | 28 | 24 | 0 | 8/2 | 0.038 |
+| DeepSeek-V3.2 (prompted, no training) | 0.327 | 7 | - | - | 21 | 8/5 | 0.035 |
 
 Training generalizes to unseen repositories: from step 50 every checkpoint beats the base model, mostly by naming the
 right root cause (0.1 -> 0.5) and always giving a valid answer. Held-out reward peaks at steps 50-75 while training
 reward keeps rising, an early hint of overfitting the 36 cases (13 cases: within noise). Almost no answer earns a full
 pass: the judge rarely accepts the cited lines as showing the failure, so evidence citation is the next thing to fix. Breakdown and examples: [diag-v5-heldout-analysis.md](diag-v5-heldout-analysis.md).
+
+Prompted baseline: DeepSeek-V3.2 (671B) with the same prompt, tools and limits, served by OpenRouter
+(`modal_eval --external-model deepseek/deepseek-v3.2`). When it answers it is far stronger (right cause in 84% of
+graded answers, evidence accepted in 23%, 7 passes), but 40% of its attempts run out of the 12 turns without
+submitting. The trained 4B model always submits and matches its mean reward (0.36 vs 0.33); it still trails on
+evidence.
 
 Reproduce one row (Git Bash on Windows needs `MSYS_NO_PATHCONV=1`; HF_TOKEN must read the private bucket):
 

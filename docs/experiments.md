@@ -35,4 +35,5 @@ log: diag-v4 collapsed at beta 0 with lr 5e-6.
 
 `--backend repair_training.judge_grader:build_decomposed` scores cause, evidence and calibration separately
 (0.1 answer + 0.4 cause + 0.3 evidence + 0.1 calibration). Evaluate with the same backend you trained with; reports
-from the two rubrics are not comparable.
+from the two rubrics are not comparable. To compare graders, score every checkpoint with the same judge instead:
+[diag-v7](runs/diag-v7.md) does this for binary vs decomposed at seed 42.

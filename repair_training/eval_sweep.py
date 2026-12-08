@@ -18,6 +18,7 @@ included) to ``<out>/report.md``. Pick the checkpoint to keep by this held-out r
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import shlex
 import subprocess
@@ -67,6 +68,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--backend", required=True)
     p.add_argument("--out", default="", help="where results and report.md go (default ci_exports/sweeps/<run>-<tag>)")
     p.add_argument("--stagger", type=float, default=45.0, help="seconds between launches (Modal rate limit)")
+    p.add_argument("--whitecircle-env", default="",
+                   help="White Circle Environment id: also judge every run with whitecircle_judge "
+                        "(needs WHITECIRCLE_API_KEY)")
+    p.add_argument("--whitecircle-region", default="eu", choices=("eu", "us"))
     p.add_argument("--dry-run", action="store_true")
     args = p.parse_args(own)
     try:
@@ -118,6 +123,15 @@ def main(argv: list[str] | None = None) -> int:
     from .eval_report import load_run, render
     loaded = {name: load_run(out / f"{name}.json") for name in finished}
     report = render(loaded, "base" if "base" in loaded else None, None)
+    if args.whitecircle_env:
+        from .whitecircle_judge import judge_files
+        try:
+            judged, wc = judge_files({n: out / f"{n}.json" for n in finished}, args.ci_dataset_root,
+                                     args.whitecircle_env, region=args.whitecircle_region)
+            (out / "whitecircle.json").write_text(json.dumps(judged, indent=1), encoding="utf-8")
+            report += "\n" + wc
+        except (ValueError, RuntimeError) as exc:  # the main report still counts without the second judge
+            report += f"\n## White Circle (independent judge)\n\nnot run: {exc}\n"
     (out / "report.md").write_text(report, encoding="utf-8")
     print(report)
     return 0 if len(finished) == len(runs) else 1

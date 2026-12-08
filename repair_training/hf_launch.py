@@ -50,8 +50,8 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 INPUTS, OUTPUTS = "/inputs", "/outputs"
 SERVER_ALIAS = "vllm"
 SERVER_URL = f"http://${{HF_NETWORK_GROUP_PREFIX}}{SERVER_ALIAS}:{DEFAULT_PORT}"  # expanded by bash in the job
-# HF Jobs flavors Halo validates on the hopper image (huggingface-jobs.md). rtx-pro-6000 needs sdpa attention and is
-# left out: the run config uses flash_attention_2.
+# HF Jobs flavors Halo validates on the hopper image (huggingface-jobs.md). The run config uses sdpa attention, so it
+# also runs on A100s (the image's flash-attn is sm_90 only); rtx-pro-6000 is still left out as unvalidated.
 FLAVORS = {"h200": 1, "h200x2": 2, "h200x4": 4, "h200x8": 8}
 SANDBOX_ENV = {  # what whitehalo's planner sets per hosted rollout backend
     "modal": {"HALO_SANDBOX_BACKEND": "modal", "HALO_SANDBOX_REPL": "1"},

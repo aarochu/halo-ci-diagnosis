@@ -151,7 +151,7 @@ def build_halo_config(run: RunConfig) -> dict[str, Any]:
         context_fields = list(CONTEXT_FIELDS)
     config: dict[str, Any] = {
         "model_name_or_path": run.base_model,
-        "attn_implementation": "flash_attention_2",
+        "attn_implementation": "sdpa",
         "environment_type": run.task,  # both registered by repair_training.halo_env
         "max_turns": run.max_turns,
         "rewards": [{"source": "environment"}],

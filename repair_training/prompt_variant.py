@@ -26,7 +26,8 @@ VARIANTS = {
 
 def apply(rows: list[dict], variant: str) -> list[dict]:
     extra = VARIANTS[variant]
-    return [{**r, "prompt": r["prompt"] + extra} for r in rows]
+    # prompt_variant marks the row so load_diagnosis_rows accepts exactly this change to the bundle's export
+    return [{**r, "prompt": r["prompt"] + extra, "prompt_variant": variant} for r in rows]
 
 
 def main(argv: list[str] | None = None) -> int:

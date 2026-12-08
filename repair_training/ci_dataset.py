@@ -397,7 +397,14 @@ def load_diagnosis_rows(path: str | Path, bundle_root: str | Path, heldout_ids: 
                     raise ValueError("duplicate case_id")
                 if case.case_id not in expected:
                     raise ValueError(f"{case.case_id} is not eligible: {why.get(case.case_id, 'not in the bundle')}")
-                if row != expected[case.case_id].to_row():
+                want = expected[case.case_id].to_row()
+                variant = row.get("prompt_variant")
+                if variant is not None:  # prompt_variant.py: the export plus one registered suffix, nothing else
+                    from .prompt_variant import VARIANTS
+                    if variant not in VARIANTS:
+                        raise ValueError(f"{case.case_id}: unknown prompt_variant {variant!r}")
+                    want = {**want, "prompt": want["prompt"] + VARIANTS[variant], "prompt_variant": variant}
+                if row != want:
                     raise ValueError(f"{case.case_id} differs from the bundle's current export; re-export")
             except ValueError as exc:
                 errors.append(f"line {number}: {exc}")

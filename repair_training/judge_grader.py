@@ -38,7 +38,7 @@ import urllib.request
 from pathlib import Path
 from typing import Callable
 
-from .ci_dataset import DiagnosisCase, EvidenceStore, load_bundle, select_cases
+from .ci_dataset import DiagnosisCase, EvidenceStore, load_bundle, sandbox_lines, select_cases
 from .diagnosis import DiagnosisBackend, DiagnosisSubmission
 from .interfaces import GraderError, GraderVerdict
 
@@ -154,7 +154,7 @@ class JudgeGrader:
             asset = by_id.get(c.asset_id)
             if asset is None:  # submit_diagnosis already refuses this; never judge unseen material
                 raise GraderError(f"citation {c.asset_id!r} is not evidence for {case.case_id}")
-            lines = store.decoded_text(asset).splitlines()[c.first_line - 1:c.last_line]
+            lines = sandbox_lines(store.decoded_text(asset))[c.first_line - 1:c.last_line]
             text = "\n".join(f"{c.first_line + i}: {line}" for i, line in enumerate(lines))[:MAX_EXCERPT_CHARS]
             part = f"--- {c.asset_id} lines {c.first_line}-{c.last_line}\n{text}"
             if total + len(part) > MAX_EXCERPTS_CHARS:

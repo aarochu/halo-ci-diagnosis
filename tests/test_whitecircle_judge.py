@@ -66,3 +66,9 @@ def test_auth_errors_do_not_retry_and_empty_key_is_refused():
         WhiteCircle("wceu-test", "env-1", post=denied, sleep=lambda s: None).check("r", "e", "x")
     with pytest.raises(ValueError):
         WhiteCircle("", "env-1")
+
+
+def test_sandbox_lines_numbers_like_grep():
+    from repair_training.ci_dataset import sandbox_lines
+    text = "a\r\nprogress 10%\r50%\r100%\r\nERROR boom\n"
+    assert sandbox_lines(text)[2] == "ERROR boom"  # grep -n would print 3:ERROR boom

@@ -39,6 +39,12 @@ EVIDENCE_DIR = "evidence"  # workspace subdirectory the provisioner writes allow
 _OBSERVABLE_STAGES = {"failed", "healthy_before"}
 
 
+def sandbox_lines(text: str) -> list[str]:
+    """Lines numbered as the agent sees them (grep -n, sed -n, cat -n): split on newline only. str.splitlines also
+    breaks on the bare carriage returns of progress bars, which shifts every later line number."""
+    return [line.removesuffix("\r") for line in text.split("\n")]
+
+
 class DatasetError(ValueError):
     """The bundle as a whole is unusable (digest mismatch, broken join, duplicate keys)."""
 

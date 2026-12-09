@@ -29,7 +29,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Callable
 
-from .ci_dataset import EvidenceStore, load_bundle, select_cases
+from .ci_dataset import EvidenceStore, load_bundle, sandbox_lines, select_cases
 from .diagnosis import canonical_citations, parse_submission
 
 API_VERSION = "2026-06-01"
@@ -98,7 +98,7 @@ class Cases:
             if asset is None:
                 parts.append(f"--- {c.asset_id}: not evidence for this case")
                 continue
-            lines = store.decoded_text(asset).splitlines()[c.first_line - 1:c.last_line]
+            lines = sandbox_lines(store.decoded_text(asset))[c.first_line - 1:c.last_line]
             text = "\n".join(f"{c.first_line + i}: {line}" for i, line in enumerate(lines))[:MAX_EXCERPT_CHARS]
             part = f"--- {c.asset_id} lines {c.first_line}-{c.last_line}\n{text}"
             if total + len(part) > MAX_EXCERPTS_CHARS:

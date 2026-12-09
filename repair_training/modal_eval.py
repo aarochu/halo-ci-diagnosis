@@ -82,13 +82,15 @@ def fetch_checkpoint(source: str, dest: str, fill_from: str = "") -> str:
     import subprocess as sp
 
     out = Path(dest)
-    if (out / "model.safetensors").is_file() and all((out / f).is_file() for f in TOKENIZER_FILES):
+    # weights: one model.safetensors, or shards listed in model.safetensors.index.json (multi-GPU FSDP saves)
+    has_weights = lambda: (out / "model.safetensors").is_file() or (out / "model.safetensors.index.json").is_file()  # noqa: E731
+    if has_weights() and all((out / f).is_file() for f in TOKENIZER_FILES):
         return f"{dest}: already present"
     out.mkdir(parents=True, exist_ok=True)
     skip = ["*.pt", "*.bin", "trainer_state.json", "README.md"]
     sync = ["hf", "buckets", "sync", source, dest] + [a for p in skip for a in ("--exclude", p)]
     sp.run(sync + ["--exclude", ".tmp*"], check=True)
-    if not (out / "model.safetensors").is_file():
+    if not has_weights():
         sp.run(["hf", "buckets", "sync", source, dest, "--include", ".tmp*"], check=True)
         temps = sorted(out.glob(".tmp*"), key=lambda p: p.stat().st_size)
         if not temps:

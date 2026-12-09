@@ -22,6 +22,15 @@ def regrade(path: str, grader) -> dict:
     jobs = [(c["id"], _final(s["trajectory"]["messages"])) for c in json.load(open(path, encoding="utf-8"))
             for s in c["samples"]]
 
+    rows = _grade_all(jobs, grader)
+    graded = [r for r in rows if r["graded"]] or [{"cause": 0, "evidence": 0}]
+    return {"n": len(rows), "mean_reward": sum(r["reward"] for r in rows) / len(rows),
+            "pass": sum(r["passed"] for r in rows) / len(rows), "graded": sum(r["graded"] for r in rows) / len(rows),
+            "right_cause": sum(r["cause"] for r in graded) / len(graded),
+            "evidence": sum(r["evidence"] for r in graded) / len(graded)}
+
+
+def _grade_all(jobs, grader) -> list[dict]:
     def one(job):
         case_id, reply = job
         try:
@@ -33,12 +42,7 @@ def regrade(path: str, grader) -> dict:
             return {"graded": False, "reward": 0.0, "passed": False, "cause": 0.0, "evidence": 0.0}
 
     with ThreadPoolExecutor(16) as pool:
-        rows = list(pool.map(one, jobs))
-    graded = [r for r in rows if r["graded"]] or [{"cause": 0, "evidence": 0}]
-    return {"n": len(rows), "mean_reward": sum(r["reward"] for r in rows) / len(rows),
-            "pass": sum(r["passed"] for r in rows) / len(rows), "graded": sum(r["graded"] for r in rows) / len(rows),
-            "right_cause": sum(r["cause"] for r in graded) / len(graded),
-            "evidence": sum(r["evidence"] for r in graded) / len(graded)}
+        return list(pool.map(one, jobs))
 
 
 def main(argv: list[str]) -> int:
@@ -54,3 +58,28 @@ def main(argv: list[str]) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main(sys.argv[1:]))
+
+
+def training_curve(completions_dir: str, rows_path: str, grader, every: int = 5) -> list[dict]:
+    """Re-grade a run's logged training rollouts (completions_NNNNN/*.parquet), one point per `every` steps."""
+    import glob
+
+    import pandas as pd
+    by_prompt = {json.loads(line)["prompt"]: json.loads(line)["case_id"]
+                 for line in open(rows_path, encoding="utf-8") if line.strip()}
+    out = []
+    for step_dir in sorted(glob.glob(f"{completions_dir}/completions_*")):
+        step = int(step_dir.rsplit("_", 1)[1])
+        if step != 1 and step % every:
+            continue
+        frame = pd.concat(pd.read_parquet(f) for f in glob.glob(f"{step_dir}/*.parquet"))
+        jobs = [(by_prompt.get(p), c.rsplit("[assistant]", 1)[-1]) for p, c in zip(frame.prompt, frame.completion)]
+        rows = _grade_all([(cid, reply) for cid, reply in jobs if cid], grader)
+        graded = [r for r in rows if r["graded"]] or [{"cause": 0, "evidence": 0}]
+        out.append({"step": step, "n": len(rows), "mean_reward": sum(r["reward"] for r in rows) / len(rows),
+                    "pass": sum(r["passed"] for r in rows) / len(rows),
+                    "right_cause": sum(r["cause"] for r in graded) / len(graded),
+                    "evidence": sum(r["evidence"] for r in graded) / len(graded),
+                    "logged_reward": float(frame.environment_reward.mean())})
+        print(out[-1], flush=True)
+    return out

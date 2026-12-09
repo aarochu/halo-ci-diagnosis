@@ -1,4 +1,4 @@
-# halo-swebench: training
+# halo-ci-diagnosis: training
 
 Training scaffold for a coding agent that reads a repository issue, edits the repo and submits a git diff. It trains on
 [Halo](https://github.com/whitecircle/halo)'s environmental GRPO (pinned commit `a0534019`) and launches on Modal. An

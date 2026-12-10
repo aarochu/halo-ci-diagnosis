@@ -9,18 +9,20 @@ cd "$(dirname "$0")/.."
 provider=${1:?openai|mistral}; model=${2:?model id, or --list}; workers=${3:-8}
 set -a; . <(tr -d '\r' < .env | grep -E '^[A-Za-z_]+=.'); set +a
 case $provider in
-  openai)  url=https://api.openai.com; key=${OPENAI_API_KEY:?add OPENAI_API_KEY to .env} ;;
-  mistral) url=https://api.mistral.ai; key=${MISTRAL_API_KEY:?add MISTRAL_API_KEY to .env} ;;
+  openai)  url=https://api.openai.com; key=${OPENAI_API_KEY:?add OPENAI_API_KEY to .env}; style=openai ;;
+  mistral) url=https://api.mistral.ai; key=${MISTRAL_API_KEY:?add MISTRAL_API_KEY to .env}; style=plain ;;
   *) echo "provider must be openai or mistral"; exit 2 ;;
 esac
 ids=$(curl -fsS "$url/v1/models" -H "Authorization: Bearer $key" | python -c "import json,sys; print('\n'.join(sorted(m['id'] for m in json.load(sys.stdin)['data'])))")
 if [ "$model" = "--list" ]; then echo "$ids"; exit 0; fi
 grep -qx "$model" <<<"$ids" || { echo "$provider has no model '$model'; run with --list"; exit 2; }
-name=direct-$provider-$(echo "$model" | tr '/.' '--')-s16
-export MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' PYTHONUTF8=1 EXTERNAL_API_KEY=$key EVAL_APP_NAME=$name
+samples=${SAMPLES:-16}; examples=${EXAMPLES:-0}
+name=direct-$provider-$(echo "$model" | tr '/.' '--')-s$samples${TAG:-}
+export MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' PYTHONUTF8=1 EXTERNAL_API_KEY=$key EVAL_APP_NAME=$name \
+  EXTERNAL_API_STYLE=$style
 python -m modal run -m repair_training.modal_eval --run-id "$name" --external-model "$model" --external-url "$url" \
   --dataset-path ci_exports/split-v1/heldout/diagnosis_cases.jsonl --ci-dataset-root hf_stage/diag-v8-dec-s1-am/ci-dataset \
-  --backend repair_training.judge_grader:build --num-examples 0 --num-samples 16 --max-workers "$workers" \
+  --backend repair_training.judge_grader:build --num-examples "$examples" --num-samples "$samples" --max-workers "$workers" \
   --max-turns 12 --rollout-max-tokens 1024 --max-observation-chars 8000 --temperature 0.7
 out=ci_exports/sweeps/external-h1/$name.json
 python -m modal volume get --force halo-eval "results/$name/results.json" "$out" >/dev/null

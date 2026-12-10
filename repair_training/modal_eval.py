@@ -217,6 +217,8 @@ def main(dataset_path: str, ci_dataset_root: str, run_id: str = "diag-eval", bac
         if not key:
             raise SystemExit("--external-model needs EXTERNAL_API_KEY (or OPENROUTER_API_KEY for OpenRouter)")
         keys["EXTERNAL_API_KEY"] = key
+        if os.environ.get("EXTERNAL_API_STYLE"):  # eval_entry: trim the request for a provider's own API
+            keys["EXTERNAL_API_STYLE"] = os.environ["EXTERNAL_API_STYLE"]
     run_eval = evaluate
     if keys:
         run_eval = evaluate.with_options(secrets=[modal.Secret.from_name(API_KEY_SECRET),

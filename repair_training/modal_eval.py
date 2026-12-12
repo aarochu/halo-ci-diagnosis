@@ -98,13 +98,16 @@ def fetch_checkpoint(source: str, dest: str, fill_from: str = "") -> str:
         temps[-1].rename(out / "model.safetensors")
     for t in out.glob(".tmp*"):
         t.unlink()
-    weights = out / "model.safetensors"
-    with weights.open("rb") as f:
-        n = struct.unpack("<Q", f.read(8))[0]
-        header = _json.loads(f.read(n))
-    end = max(v["data_offsets"][1] for k, v in header.items() if k != "__metadata__")
-    if 8 + n + end != weights.stat().st_size:
-        raise RuntimeError(f"{weights}: header expects {8 + n + end} bytes, file has {weights.stat().st_size}")
+    index = out / "model.safetensors.index.json"
+    shards = sorted(set(_json.loads(index.read_text())["weight_map"].values())) if index.is_file() else ["model.safetensors"]
+    for shard in shards:
+        weights = out / shard
+        with weights.open("rb") as f:
+            n = struct.unpack("<Q", f.read(8))[0]
+            header = _json.loads(f.read(n))
+        end = max(v["data_offsets"][1] for k, v in header.items() if k != "__metadata__")
+        if 8 + n + end != weights.stat().st_size:
+            raise RuntimeError(f"{weights}: header expects {8 + n + end} bytes, file has {weights.stat().st_size}")
     for name in TOKENIZER_FILES:
         if not (out / name).is_file():
             if not fill_from:

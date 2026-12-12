@@ -87,6 +87,10 @@ def fetch_checkpoint(source: str, dest: str, fill_from: str = "") -> str:
     if has_weights() and all((out / f).is_file() for f in TOKENIZER_FILES):
         return f"{dest}: already present"
     out.mkdir(parents=True, exist_ok=True)
+    if source.startswith("hf://") and not source.startswith("hf://buckets/"):  # a Hub model repo, e.g. a released model
+        sp.run(["hf", "download", source.removeprefix("hf://"), "--local-dir", dest], check=True)
+        model_volume.commit()
+        return f"{dest}: downloaded {source}"
     skip = ["*.pt", "*.bin", "trainer_state.json", "README.md"]
     sync = ["hf", "buckets", "sync", source, dest] + [a for p in skip for a in ("--exclude", p)]
     sp.run(sync + ["--exclude", ".tmp*"], check=True)
